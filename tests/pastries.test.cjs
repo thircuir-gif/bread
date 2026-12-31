@@ -70,14 +70,40 @@ test('cannelé has distinct flutes and an adjustable blind recess', () => {
   }
 });
 
-test('madeleine widens towards its scallops and has a local hump on the reverse', () => {
-  const f = form('madeleine');
+test('madeleine rests on the shell with a round, adjustable bump on the smooth face', () => {
+  const f = form('madeleine'), flat = form('madeleine', { dome: 0 });
   assert.ok(f.col(20, 19) && f.at(f.part) > 0);
   assert.ok(!f.col(-20, 19) || f.at(f.part) < 0);
+  const crown = height(f, 4, 0);
+  assert.ok(crown - height(flat, 4, 0) > 10);
+  assert.ok(crown - height(f, 24, 0) > 9);
   assert.ok(height(f, 4, 0, true) < .1);
-  assert.ok(height(f, 24, 0, true) > 8);
-  const smooth = form('madeleine', { step: 0 });
-  assert.ok(height(f, 12, 0) > height(smooth, 12, 0) + 1);
+  for (const [x, y] of [[4, 0], [12, 4], [0, -7], [-15, 0]]) {
+    assert.ok(Math.abs(height(f, x, y, true) - height(flat, x, y, true)) < .01);
+  }
+  // A long madeleine still has a round rise, independent of the rib count.
+  for (const len of [78, 106]) {
+    const long = form('madeleine', { len });
+    const x = .098 * len / 2;
+    assert.ok(Math.abs(height(long, x + 9, 0) - height(long, x, 9)) < 1);
+  }
+});
+
+test('madeleine ribs face down, with supporting contact across seeds and rib counts', () => {
+  const f = form('madeleine');
+  assert.ok(height(f, 4, 3, true) - height(f, 4, 0, true) > 2);
+  assert.ok(height(f, 4, 3) > height(f, 4, 0) - 1);
+  for (const [seed, cuts] of [[3, 9], [4, 8], [7, 13], [53, 4]]) {
+    const m = PN.build({ ...PN.defaults('madeleine'), seed, cuts }, .6, { check: true });
+    let contacts = 0;
+    for (let i = 2; i < m.pos.length; i += 3) {
+      assert.ok(m.pos[i] >= 0);
+      if (m.pos[i] < .04) contacts++;
+    }
+    assert.ok(contacts > 10);
+    assert.equal(m.info.catches, 0);
+    assert.equal(m.info.open, 0);
+  }
 });
 
 test('palmier retains a solid bridge, twin lobes and folded relief on both faces', () => {
