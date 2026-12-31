@@ -107,7 +107,7 @@ button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid 
 <body>
 <div class="app">
   <aside class="side">
-    <div class="brand"><b>Panis</b><input id="name" aria-label="Design name" value="Croissant"><small class="note" style="white-space:nowrap;margin:0">v1.2.4</small></div>
+    <div class="brand"><b>Panis</b><input id="name" aria-label="Design name" value="Croissant"><small class="note" style="white-space:nowrap;margin:0">v1.2.5</small></div>
     <div class="tabs" role="tablist" style="grid-template-columns:repeat(6,auto)">
       <button role="tab" aria-selected="true" data-tab="bread">Bread</button>
       <button role="tab" aria-selected="false" data-tab="crust">Crust</button>
@@ -950,11 +950,14 @@ S.push(rope(catmull([[-U * .98, -U * .5, zz], [-U * .7, -U * .72, zz], [-U * .3,
     const part = (x, y) => { const u = clamp((x - x0) / h / g, 0, px - 1.001), v = clamp((y - y0) / h / g, 0, py - 1.001), i = Math.floor(u), j = Math.floor(v), s = u - i, t = v - j, q = i * py + j; return lerp(lerp(P[q], P[q + 1], t), lerp(P[q + py], P[q + py + 1], t), s); };
     let zsp = 0; if (flat) { for (let q = 0; q < P.length; q++) if (Wt[q]) zsp = Math.max(zsp, Q[q]); zsp = Math.max(zsp * .8 + 3, (M.top - 7) * lerp(.35, .75, p.cutPos)); for (let q = 0; q < P.length; q++) P[q] = Math.min(P[q], zsp * .75); }
     // 3. pour spare: under the thickest place near the middle
+    // Limit only the tube taper. The body retains the requested draft.
+    const tubeSlope = Lsp ? Math.min(tan, .3 * Rsp / Lsp) : tan;
     let sp = null;
     if (p.pour) { let bs = -1e9; const cx = (Math.max(x0, caps.length ? Math.max(...caps.filter(c => c.s < 0).map(c => c.d), x0) : x0) + x1) / 2, cy = (y0 + y1) / 2, sz = Math.max(x1 - x0, y1 - y0), r = Math.ceil(Rsp / h);
       for (let i = r; i < nx - r; i += 2) for (let j = r; j < ny - r; j += 2) { const x = x0 + i * h, y = y0 + j * h, kk = Math.round((3 - z0) / h); let m = 9; for (const [e, f] of [[0, 0], [r, 0], [-r, 0], [0, r], [0, -r]]) m = Math.min(m, F[((i + e) * ny + j + f) * nz + kk]); let ins = 9; for (const c of caps) ins = Math.min(ins, (c.d - x) * c.s - Rsp - 3); let col = 0; const o = (i * ny + j) * nz; for (let k = kk; k < nz; k += 3) if (F[o + k] > 0) col += 3 * h; const s = Math.min(col, 40) * .8 + Math.min(m, 3) * 6 + Math.min(0, ins) * 9 - 26 * Math.hypot(x - cx, y - cy) / sz; if (s > bs) { bs = s; sp = { x, y, m }; } }
+      if (!sp || Rsp <= 0) throw Error('No room for this pouring tube. Make it smaller or turn it off.');
       const ii = Math.ceil((sp.x - Rsp - 2 - x0) / h), ie = Math.floor((sp.x + Rsp + 2 - x0) / h);
-      for (let i = Math.max(0, ii); i <= Math.min(nx - 1, ie); i++) for (let j = Math.max(0, Math.ceil((sp.y - Rsp - 2 - y0) / h)); j <= Math.min(ny - 1, Math.floor((sp.y + Rsp + 2 - y0) / h)); j++) { const d = Rsp - Math.hypot(x0 + i * h - sp.x, y0 + j * h - sp.y), o = (i * ny + j) * nz; for (let k = 0; k < nz; k++) { const z = z0 + k * h; if (z > 3) break; const v = Math.min(d + Math.min(0, z) * tan, z + Lsp, 3 - z + 1); if (v > F[o + k]) F[o + k] = v; } }
+      for (let i = Math.max(0, ii); i <= Math.min(nx - 1, ie); i++) for (let j = Math.max(0, Math.ceil((sp.y - Rsp - 2 - y0) / h)); j <= Math.min(ny - 1, Math.floor((sp.y + Rsp + 2 - y0) / h)); j++) { const d = Rsp - Math.hypot(x0 + i * h - sp.x, y0 + j * h - sp.y), o = (i * ny + j) * nz; for (let k = 0; k < nz; k++) { const z = z0 + k * h; if (z > 3) break; const v = Math.min(d + Math.min(0, z) * tubeSlope, z + Lsp, 3 - z + 1); if (v > F[o + k]) F[o + k] = v; } }
     }
     // 4. close every column towards the parting, with draft
     const G = tan * h;
@@ -963,7 +966,7 @@ S.push(rope(catmull([[-U * .98, -U * .5, zz], [-U * .7, -U * .72, zz], [-U * .3,
       for (let i = 0; i < nx; i++) for (let j = 0; j < ny; j++) {
         const o = (i * ny + j) * nz, kp = partIndex(i, j);
         for (let k = nz - 2; k >= kp; k--) F[o + k] = Math.max(F[o + k], F[o + k + 1] + G);
-        for (let k = 1; k <= kp; k++) F[o + k] = Math.max(F[o + k], F[o + k - 1] + G);
+        for (let k = 1; k <= kp; k++) F[o + k] = Math.max(F[o + k], F[o + k - 1] + (z0 + k * h < 0 ? tubeSlope * h : G));
       }
     }
     shut();
@@ -1029,7 +1032,7 @@ for (let e = 0; e < 4; e++) { T.set(A); let hit = 0; for (let q = ny + 1; q < nx
     const lines = opt.lines ? partLine(E, m, an) : null;
     for (let v = 0; v < m.pos.length; v++) m.pos[v] *= S; if (lines) for (let v = 0; v < lines.length; v++) lines[v] *= S;
     an.area *= S * S; an.catchArea *= S * S;
-    const out = { pos: m.pos, idx: m.idx, nor: m.nor, cls: an.cls, col, lines, info: { toast: !!M.toast, size: [(bx[2] - bx[0]) * S, (bx[3] - bx[1]) * S, zt * S], parts: 2 + caps.length, caps: caps.map(c => ({ d: c.d * S, s: c.s, kind: c.kind })), catches: an.catches, catchArea: an.catchArea, open: m.open, tris: m.idx.length / 3, spare: sp && { x: sp.x * S, y: sp.y * S, d: Rsp * 2 * S, ok: sp.m > 0 }, mean: mean * S } };
+    const out = { pos: m.pos, idx: m.idx, nor: m.nor, cls: an.cls, col, lines, info: { toast: !!M.toast, size: [(bx[2] - bx[0]) * S, (bx[3] - bx[1]) * S, zt * S], parts: 2 + caps.length, caps: caps.map(c => ({ d: c.d * S, s: c.s, kind: c.kind })), catches: an.catches, catchArea: an.catchArea, open: m.open, tris: m.idx.length / 3, spare: sp && { x: sp.x * S, y: sp.y * S, d: Rsp * 2 * S, tip: (Rsp - Lsp * tubeSlope) * 2 * S, limited: tubeSlope < tan, ok: sp.m > 0 && Rsp - Lsp * tubeSlope >= 1.5 * h }, mean: mean * S } };
     if (opt.keep) out.E = E; return out;
   }
   // A diagonal pair of inside samples on a grid face would give one edge four
@@ -1272,7 +1275,7 @@ const SL = {
   seed: [['seedAmt', 'How many', 0, 1, .05, pc]],
   cut: [['cutPos', 'Where', .12, .88, .01, pc], ['sliceT', 'Slice thickness', 12, 60, 1, mm], ['crumbDepth', 'Crumb depth', .2, 1.6, .05, pc]],
   clay: [['shrink', 'Shrinkage', 0, 25, .5, v => v + '%']],
-  spare: [['spareD', 'Hole Ø fired', 8, 40, 1, mm], ['spareLen', 'Spare length', 8, 60, 1, mm]],
+  spare: [['spareD', 'Hole Ø fired', 5, 40, 1, mm], ['spareLen', 'Tube length', 4, 60, 1, mm]],
   mold: [['plasterWall', 'Plaster wall', 15, 60, 1, mm], ['draft', 'Min. draft', .5, 5, .5, v => v + '°']],
   hand: [['size', 'Size', 3, 40, 1, mm], ['amt', 'Depth', .5, 10, .5, d1]],
 };
@@ -1427,7 +1430,8 @@ function info() {
   const I = state.info, k = 100 / (100 - P.shrink), f = a => a.map(v => Math.round(v)).join(' × '), bad = I.catchArea > 2;
   $('#dims').innerHTML = `<b>${f(I.size)} mm</b> fired<br>print ${f(I.size.map(v => v * k))} mm<br>${I.parts} plaster parts · ${bad ? Math.ceil(I.catchArea) + ' mm² would catch' : 'no undercuts'}`;
   $('#moldMsg').innerHTML = `<div class="${bad ? 'warn' : 'ok'}">${I.parts} parts: top, bottom${I.caps.length ? ' and ' + I.caps.length + ' for the ' + (I.caps[0].kind === 'roll' && I.caps.length === 2 && P.cut === 'whole' ? 'two ends' : I.caps.length > 1 ? 'end faces' : 'cut face') : ''}. ${bad ? Math.ceil(I.catchArea) + ' mm² would still catch: change the last setting a little.' : 'Every part pulls straight off, with at least ' + P.draft + '° draft on the outside.'}</div>`;
-  if (I.spare && !I.spare.ok) $('#moldMsg').innerHTML += '<div class="warn">The bread is thin here: make the pour hole smaller.</div>';
+  if (I.spare?.limited) $('#moldMsg').innerHTML += `<p class="note">Reduced the tube taper to keep its tip open at Ø${I.spare.tip.toFixed(1)} mm fired. Check drainage.</p>`;
+  if (I.spare && !I.spare.ok) $('#moldMsg').innerHTML += '<div class="warn">Check tube fit and mesh resolution before export.</div>';
   const L = $('#legend'); L.hidden = view !== 'parts' && view !== 'mold'; if (!L.hidden) { const cs = view === 'mold' ? ['#e9e4d9', '#b9c4d2', '#b5cfae', '#d9bf9a'] : PART.map(c => `rgb(${c.map(v => Math.round(255 * Math.pow(v, 1 / 2.2)))})`); L.innerHTML = ['Top', 'Bottom', 'Cut face', 'Second face'].slice(0, I.parts).map((n, i) => `<i style="background:${cs[i]}"></i>${n}`).join('') + (view === 'parts' ? '<i style="background:#d23c22"></i>Parting line' : ''); }
   if (moldState) { const v = moldState.blocks.reduce((a, b) => a + b.volume, 0) * k ** 3 / 1e6, pl = v / .62 * 0.86; $('#plaster').innerHTML = `<span>Plaster powder for ${I.parts} parts</span><span>≈ ${(v * .95 * 1.1).toFixed(1)} kg</span><span>Water at 70%</span><span>≈ ${(v * .95 * 1.1 * .7).toFixed(1)} L</span>`; } else $('#plaster').innerHTML = '<span>Open the Mold view to estimate the plaster</span><span></span>';
   PCOST.update();
@@ -1492,13 +1496,14 @@ $('#export').onclick = async () => {
   try {
     const p = JSON.parse(JSON.stringify(P)), s = state.info.size, k = 100 / (100 - p.shrink), vol = (s[0] + 6) * (s[1] + 6) * (s[2] + (p.pour ? p.spareLen : 0) + 8), hmin = Math.cbrt(vol / 8e7), h = Math.max(+p.exRes, hmin), base = (p.name || 'bread').replace(/[^\p{L}\w\- ]+/gu, '').trim().replace(/\s+/g, '-').toLowerCase() || 'bread', files = {};
     if (!side) side = spawn(); const B = await job(side, 'export', p, h, { molds: $('#exMold').checked, hm: clamp(area() / 160, .8, 3) }), I = B.info;
+    if (I.spare && !I.spare.ok) throw Error('Tube does not fit at this resolution. Choose a finer mesh, adjust the diameter or turn it off.');
     if (I.catchArea > 2) throw new Error(`${Math.ceil(I.catchArea)} mm² of this bread would still catch in the mold, so nothing was saved. Change the last setting a little, or take back the last mark.`);
     files[`print/${base}.stl`] = B.stl; const pl = B.blocks || []; for (const b of pl) files[`mold/${base}-mold-${b.name}.stl`] = b.stl;
-    if ($('#exJson').checked) files[`${base}-settings.json`] = fflate.strToU8(JSON.stringify({ panis: 1, params: p }, null, 2));
+    if ($('#exJson').checked) files[`${base}-settings.json`] = fflate.strToU8(JSON.stringify({ panis: 1, params: p, tube_fired_mm: I.spare }, null, 2));
     if ($('#exPics').checked) { say('note', 'Taking pictures…'); const sd = sided(p); files[`${base}-porcelain.png`] = await png(snap(B, 1800, 1300, { side: sd })); files[`${base}-as-bread.png`] = await png(snap(B, 1800, 1300, { side: sd, bread: 1 }));
       const cv = document.createElement('canvas'); cv.width = 2100; cv.height = 860; const c = cv.getContext('2d'); c.fillStyle = '#fff'; c.fillRect(0, 0, 2100, 860); c.fillStyle = '#1f1d1a'; c.font = '600 30px Figtree, sans-serif'; c.fillText(`${p.name}: ${I.parts} mold parts, parting lines in red`, 30, 48); c.font = '20px Figtree, sans-serif'; c.fillStyle = '#6c675f'; c.fillText('Sand: top part. Blue: bottom part. Green and ochre: cut faces.', 30, 80);
       const V = [[0, .02, 'Side'], [sd ? 1.57 : -.5, sd ? .02 : .8, sd ? 'Cut face' : 'From above'], [0, -1.56, I.spare ? 'From below, onto the pour spare' : 'From below']]; V.forEach(([az, el, t], i) => { c.drawImage(snap(B, 700, 700, { parts: 1, bg: 0xffffff, az, el, exp: .95 }), i * 700, 110); c.fillStyle = '#1f1d1a'; c.fillText(t, i * 700 + 30, 840); }); files[`${base}-mold-lines.png`] = await png(cv); }
-    files['README.txt'] = fflate.strToU8(`Panis Studio: ${p.name}\n\nFired size ${s.map(v => Math.round(v)).join(' x ')} mm. ${CLAYS[p.clay].name}, ${p.shrink}% shrinkage, so the print is enlarged x${k.toFixed(3)} to ${s.map(v => Math.round(v * k)).join(' x ')} mm${I.spare ? ' (without the spare)' : ''}. All files in millimetres, Z up.\nMesh detail ${h.toFixed(2)} mm fired, ${I.tris.toLocaleString('en')} triangles${I.open ? `, ${I.open} open edges` : ', closed mesh'}.\n\nMOLD: ${I.parts} PARTS\nTop: lifts straight up. Bottom: pulls straight down${I.spare ? `, with the pour hole (${Math.round(I.spare.d)} mm fired)` : '. There is no pour hole in these files: cut one where it suits you'}.${I.caps.length ? ` ${I.caps.length === 1 ? 'Cut face: one part that pulls straight out from the face' : 'End faces: one part each, pulled straight out along the bread'}. Take the face parts off first.` : ''}\n${p.parting === 'flat' ? 'The parting line is flat.' : 'The parting line runs along the widest level of the bread and moves gently up and down with it: bed the print in clay up to the red line in the mold-lines picture.'}\nNo undercuts: every surface was checked against its own pulling direction${I.catches ? ` (${I.catchArea.toFixed(1)} mm2 of specks below casting size remain)` : ''}. Minimum draft ${p.draft} degrees on the outside.\n${I.spare ? 'The cylinder under the bread is the pour spare: cut it off at leather-hard.\n' : ''}\nPlaster walls ${p.plasterWall} mm. This design was checked on the computer, not test cast.\n`);
+    files['README.txt'] = fflate.strToU8(`Panis Studio: ${p.name}\n\nFired size ${s.map(v => Math.round(v)).join(' x ')} mm. ${CLAYS[p.clay].name}, ${p.shrink}% shrinkage, so the print is enlarged x${k.toFixed(3)} to ${s.map(v => Math.round(v * k)).join(' x ')} mm${I.spare ? ' (without the spare)' : ''}. All files in millimetres, Z up.\nMesh detail ${h.toFixed(2)} mm fired, ${I.tris.toLocaleString('en')} triangles${I.open ? `, ${I.open} open edges` : ', closed mesh'}.\n\nMOLD: ${I.parts} PARTS\nTop: lifts straight up. Bottom: pulls straight down${I.spare ? `, with the pour hole (${Math.round(I.spare.d)} mm fired)` : '. There is no pour hole in these files: cut one where it suits you'}.${I.caps.length ? ` ${I.caps.length === 1 ? 'Cut face: one part that pulls straight out from the face' : 'End faces: one part each, pulled straight out along the bread'}. Take the face parts off first.` : ''}\n${p.parting === 'flat' ? 'The parting line is flat.' : 'The parting line runs along the widest level of the bread and moves gently up and down with it: bed the print in clay up to the red line in the mold-lines picture.'}\nNo undercuts: every surface was checked against its own pulling direction${I.catches ? ` (${I.catchArea.toFixed(1)} mm2 of specks below casting size remain)` : ''}. Body draft setting ${p.draft} degrees.\n${I.spare ? `Printed tube Ø${(I.spare.d*k).toFixed(1)} mm at base, Ø${(I.spare.tip*k).toFixed(1)} mm nominal tip. Check drainage and trim at leather-hard.\n` : ''}\nPlaster walls ${p.plasterWall} mm. This design was checked on the computer, not test cast.\n`);
     const n = Object.keys(files).length, zip = fflate.zipSync(files, { level: 4 }); if (!dl && window.__testDl) dl = window.__testDl; const data = new Blob([zip], { type: 'application/zip' }), sz = (zip.length / 1e6).toFixed(1);
     if (!dl) { say('warn', 'Downloads are not available in this view. Open the page in claude.ai or the Claude app to save the file.'); return; } say('note', `The zip is ready (${sz} MB). Confirm the download…`); await dl.save({ filename: base + '.zip', data });
     say('ok', `Saved ${base}.zip: ${n} files, ${sz} MB, mesh detail ${h.toFixed(2)} mm${h > +p.exRes + .001 ? ' (the finest that fits in memory for this size)' : ''}.`);
