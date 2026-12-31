@@ -107,3 +107,51 @@ test('only a deliberate texture selection adds grain and blisters to pain de mie
   for (let i = 1; i < plain.length - 1; i++)
     assert.ok(Math.abs(plain[i-1] + plain[i+1] - 2 * plain[i]) < .01, 'grain on lid');
 });
+
+test('half loaf has fine grain at different cuts and a compressed transition to a solid rim', () => {
+  const profiles = [];
+  for (const cutPos of [.37, .62]) {
+    const q = { ...p, cut: 'half', len: 132, width: 68, cutPos };
+    const m = PN.build(q, .45, { keep: true, check: true });
+    assert.equal(m.info.parts, 3);
+    assert.equal(m.info.catches, 0);
+    assert.equal(m.info.open, 0);
+    const { caps, ny, nz, h, y0, z0 } = m.E;
+    const rel = caps[0].rel;
+    assert.ok(rel.every(Number.isFinite));
+    const centre = [], edge = [], rim = [];
+    for (let j = 0; j < ny; j++) for (let k = 0; k < nz; k++) {
+      if (Math.abs(y0 + j * h) >= 22) continue;
+      const z = z0 + k * h, d = rel[j * nz + k];
+      if (z >= 0 && z <= 1.5) rim.push(d);
+      if (z >= 2 && z <= 3) edge.push(d);
+      if (z > 12 && z < 56) centre.push(d);
+    }
+    profiles.push(centre.slice());
+    const percentile = (depths, fraction) => depths.sort((a, b) => a - b)[Math.floor(depths.length * fraction)];
+    assert.ok(rim.length > 0 && rim.every(d => d === 0), 'pores on the crust');
+    const middle = percentile(centre, .5);
+    assert.ok(percentile(edge, .5) > 0 && percentile(edge, .95) < middle, 'missing compression');
+    assert.ok(percentile(centre, .25) > .3, 'isolated pits with flat patches between them');
+    assert.ok(percentile(centre, .99) > middle + .45 && percentile(centre, .99) < 2, 'unexpected pocket depth');
+  }
+  assert.notDeepEqual(profiles[0], profiles[1], 'different cuts repeat the same air pockets');
+});
+
+test('loaf shoulders settle unevenly and continuously on both sides', () => {
+  const heights = cut => {
+    const f = PN.model({ ...p, cut });
+    return [-1, 1].map(side => Array.from({length: 161}, (_, i) => {
+      assert.ok(f.col(i - 80, side * 40));
+      return p.width + f.at(p.width);
+    }));
+  };
+  const sides = heights('whole');
+  assert.deepEqual(sides, heights('half'));
+  const differences = sides[0].map((z, i) => z - sides[1][i]);
+  assert.ok(Math.max(...differences) - Math.min(...differences) > .5);
+  for (const side of sides) for (let i = 1; i < side.length - 1; i++) {
+    assert.ok(Math.abs(side[i-1] + side[i+1] - 2 * side[i]) < .01, 'sharp spot on a shoulder');
+    assert.ok(Math.abs(side[i] - p.width) < 3, 'lid has lost its square outline');
+  }
+});

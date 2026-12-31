@@ -107,7 +107,7 @@ button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid 
 <body>
 <div class="app">
   <aside class="side">
-    <div class="brand"><b>Panis</b><input id="name" aria-label="Design name" value="Croissant"><small class="note" style="white-space:nowrap;margin:0">v1.2.7</small></div>
+    <div class="brand"><b>Panis</b><input id="name" aria-label="Design name" value="Croissant"><small class="note" style="white-space:nowrap;margin:0">v1.2.8</small></div>
     <div class="tabs" role="tablist" style="grid-template-columns:repeat(6,auto)">
       <button role="tab" aria-selected="true" data-tab="bread">Bread</button>
       <button role="tab" aria-selected="false" data-tab="crust">Crust</button>
@@ -624,11 +624,8 @@ const PN = (() => {
     // An independent map per side. Keep the rim intact and a solid centre
     // even when choosing the deepest open crumb on a thin slice.
     const h = Math.max(.27, Math.min(.4, HH)), n = Math.ceil(2 * b / h) + 1;
-    let maps;
-    if (toast) {
-      const dist = new Float32Array(n * n);
-      for (let i = 0; i < n; i++) for (let j = 0; j < n; j++) dist[i * n + j] = inside(i * h - b, j * h - b);
-      maps = [12, 21].map(salt => kind === 'fine' ? mieCrumb(dist, n, h, salt) : holes(kind, dist, n, n, h, salt));
+    function faceMaps(dist, salts) {
+      const maps = salts.map(salt => kind === 'fine' ? mieCrumb(dist, n, h, salt) : holes(kind, dist, n, n, h, salt));
       // Round the narrow ridges between adjacent pores over roughly 0.25 mm.
       // Leave the outer crust and the overall dimensions untouched.
       const k = Math.min(.24, (kind === 'fine' ? .020 : .03125) / (h * h));
@@ -650,12 +647,12 @@ const PN = (() => {
           }
         }
       }
+      return maps;
     }
-    function pores(map, x, y) {
-      if (!map) return 0;
-      const u = clamp((x + b) / h, 0, n - 1.001), v = clamp((y + b) / h, 0, n - 1.001);
-      const i = Math.floor(u), j = Math.floor(v), q = i * n + j;
-      return lerp(lerp(map[q], map[q + 1], v - j), lerp(map[q + n], map[q + n + 1], v - j), u - i);
+    function sampleGrid(map, rows, cols, row, col) {
+      const u = clamp(row, 0, rows - 1.001), v = clamp(col, 0, cols - 1.001);
+      const i = Math.floor(u), j = Math.floor(v), q = i * cols + j;
+      return lerp(lerp(map[q], map[q + 1], v - j), lerp(map[q + cols], map[q + cols + 1], v - j), u - i);
     }
     function relief(map, x, y, edge, salt) {
       // The cut edge rolls softly into the crumb without a scored outline.
@@ -664,12 +661,33 @@ const PN = (() => {
       const rim = sst(-.85, 2.15, gap);
       if (!rim) return 0;
       const cut = .10 * noise(.087 * x, .095 * y, salt + 12) + .055 * fbm(x * .13, y * 1.33, salt + 23);
-      const pocket = pores(map, x, y);
+      const pocket = map ? sampleGrid(map, n, n, (x + b) / h, (y + b) / h) : 0;
       const face = kind === 'fine' ? p.crumbDepth * pocket
         : crumb(kind, edge, clamp(1 - edge / b, 0, 1), Math.atan2(y, x), x, y, p.crumbDepth, pocket);
       // Compression against the crust affects deep bubbles on either cut face.
       const packed = kind === 'fine' ? .48 * (1 - sst(0, 5, gap)) * Math.max(0, face - .38) : 0;
       return rim * clamp(.25 + cut + face - packed, .01, H * .26);
+    }
+    let maps;
+    if (toast) {
+      const dist = new Float32Array(n * n);
+      for (let i = 0; i < n; i++) for (let j = 0; j < n; j++) dist[i * n + j] = inside(i * h - b, j * h - b);
+      maps = faceMaps(dist, [12, 21]);
+    } else if (p.cut === 'half' && kind === 'fine') {
+      // The loaf is cut across Y/Z. Transfer its actual distance to the
+      // crust (including draft and lid) to the same square grid as a slice.
+      M.cutCrumb = (rel, dt, ny, nz, y0, z0, step, plane) => {
+        const dist = new Float32Array(n * n);
+        for (let i = 0; i < n; i++) for (let j = 0; j < n; j++) {
+          dist[i * n + j] = sampleGrid(dt, ny, nz, (i * h - b - y0) / step, (j * h - z0) / step);
+        }
+        const salt = 97 + Math.round((plane + a) * 4);
+        const [map] = faceMaps(dist, [salt]);
+        for (let j = 0; j < ny; j++) for (let k = 0; k < nz; k++) {
+          const q = j * nz + k;
+          if (dt[q] > 0) rel[q] = relief(map, y0 + j * step, z0 + k * step - b, dt[q], salt + 22);
+        }
+      };
     }
     let x, y, edge, low, high, score, lidRadius;
     M.col = (X, Y) => {
@@ -684,8 +702,11 @@ const PN = (() => {
         // The base stays flat. A gentle, off-centre dip spans the lid.
         const u = clamp(x / a, -1, 1), v = clamp(y / b, -1, 1);
         const dip = sag(u, -v);
-        high -= bow * (dip * (.81 + .32 * v) + (1 - v * v) * (.74 + crown + .28 * u));
-        lidRadius = r * (1 + .22 * dip + .13 * v);
+        // The two shoulders settle unevenly over long spans of the pan.
+        // Fade the effect at the ends and along the centre of the lid.
+        const shoulder = (1 - u * u) * v * v * (.5 + .5 * v * Math.sin(3.6 * u + 1.2 + 3 * end));
+        high -= bow * (dip * (.81 + .32 * v) + (1 - v * v) * (.74 + crown + .28 * u) + .63 * shoulder);
+        lidRadius = r * (1 + .22 * dip + .13 * v + .16 * shoulder);
       }
       return true;
     };
@@ -1018,8 +1039,18 @@ for (let e = 0; e < 4; e++) { T.set(A); let hit = 0; for (let q = ny + 1; q < nx
       const DT = new Float32Array(ny * nz); for (let q = 0; q < DT.length; q++) DT[q] = sec[q] <= 0 ? 0 : sec[q] < 1.5 ? sec[q] : 1e3; const r2 = h * Math.SQRT2; for (let q = 0; q < DT.length; q++) if (z0 + (q % nz) * h < .3) DT[q] = 0;
       for (let j = 1; j < ny - 1; j++) for (let k = 1; k < nz - 1; k++) { const q = j * nz + k; if (DT[q]) DT[q] = Math.min(DT[q], DT[q - nz] + h, DT[q - 1] + h, DT[q - nz - 1] + r2, DT[q - nz + 1] + r2); }
       for (let j = ny - 2; j > 0; j--) for (let k = nz - 2; k > 0; k--) { const q = j * nz + k; if (DT[q]) DT[q] = Math.min(DT[q], DT[q + nz] + h, DT[q + 1] + h, DT[q + nz + 1] + r2, DT[q + nz - 1] + r2); mx = Math.max(mx, DT[q]); }
-      sy /= n || 1; sz /= n || 1; const kd = p.crumbDepth, HO = holes(c.kind, DT, ny, nz, h, 7 + c.s);
-      for (let j = 0; j < ny; j++) for (let k = 0; k < nz; k++) { const q = j * nz + k, din = DT[q]; if (din <= 0) continue; const y = y0 + j * h, z = z0 + k * h; rel[q] = crumb(c.kind, din, 1 - din / mx, Math.atan2((z - sz) * 1.4, y - sy), y * c.s, z, kd, HO ? HO[q] : 0); }
+      sy /= n || 1; sz /= n || 1;
+      if (M.cutCrumb) {
+        M.cutCrumb(rel, DT, ny, nz, y0, z0, h, c.d);
+      } else {
+        const HO = holes(c.kind, DT, ny, nz, h, 7 + c.s);
+        for (let j = 0; j < ny; j++) for (let k = 0; k < nz; k++) {
+          const q = j * nz + k, din = DT[q];
+          if (din <= 0) continue;
+          const y = y0 + j * h, z = z0 + k * h;
+          rel[q] = crumb(c.kind, din, 1 - din / mx, Math.atan2((z - sz) * 1.4, y - sy), y * c.s, z, p.crumbDepth, HO ? HO[q] : 0);
+        }
+      }
       if (c.kind === 'roll') { // the end of the roll: thin leaves winding around two sticks of chocolate, the middle standing out further than the rim
         let l = 1e9, rr = -1e9; for (let q = 0; q < DT.length; q++) if (DT[q] > 2) { const y = y0 + Math.floor(q / nz) * h; l = Math.min(l, y); rr = Math.max(rr, y); } c.w = rr - l; const oy = .23 * c.w; c.choc = [[sy - oy * vr(1, 55 + c.s, 3), sz + 1.5 * vo(1, 57 + c.s, 9)], [sy + oy * vr(2, 55 + c.s, 3), sz + 1.5 * vo(2, 57 + c.s, 9)]]; const rc = c.rc = [4.1 * vr(1, 58 + c.s, 3), 4.1 * vr(2, 58 + c.s, 3)];
         for (let j = 0; j < ny; j++) for (let k = 0; k < nz; k++) { const q = j * nz + k; if (DT[q] < 1.2) { rel[q] = 0; continue; } const y = y0 + j * h, z = z0 + k * h, w = Math.abs(y - c.choc[0][0]) < Math.abs(y - c.choc[1][0]) ? 0 : 1, C = c.choc[w], dy = y - C[0], dz = (z - C[1]) * 1.25, an = Math.atan2(dz, dy), dd = Math.hypot(dy, dz) - rc[w] * (1 + .16 * noise(Math.cos(an) * 1.5 + w * 7, Math.sin(an) * 1.5, 6 + c.s));
@@ -1049,7 +1080,7 @@ for (let e = 0; e < 4; e++) { T.set(A); let hit = 0; for (let q = ny + 1; q < nx
     const lines = opt.lines ? partLine(E, m, an) : null;
     for (let v = 0; v < m.pos.length; v++) m.pos[v] *= S; if (lines) for (let v = 0; v < lines.length; v++) lines[v] *= S;
     an.area *= S * S; an.catchArea *= S * S;
-    const out = { pos: m.pos, idx: m.idx, nor: m.nor, cls: an.cls, col, lines, info: { toast: !!M.toast, size: [(bx[2] - bx[0]) * S, (bx[3] - bx[1]) * S, zt * S], parts: 2 + caps.length, caps: caps.map(c => ({ d: c.d * S, s: c.s, kind: c.kind })), catches: an.catches, catchArea: an.catchArea, open: m.open, tris: m.idx.length / 3, spare: sp && { x: sp.x * S, y: sp.y * S, d: Rsp * 2 * S, tip: (Rsp - Lsp * tubeSlope) * 2 * S, limited: tubeSlope < tan, ok: sp.m > 0 && Rsp - Lsp * tubeSlope >= 1.5 * h }, mean: mean * S } };
+    const out = { pos: m.pos, idx: m.idx, nor: m.nor, cls: an.cls, col, lines, info: { toast: !!M.toast, shadeCrumb: !!(M.toast || M.cutCrumb), size: [(bx[2] - bx[0]) * S, (bx[3] - bx[1]) * S, zt * S], parts: 2 + caps.length, caps: caps.map(c => ({ d: c.d * S, s: c.s, kind: c.kind })), catches: an.catches, catchArea: an.catchArea, open: m.open, tris: m.idx.length / 3, spare: sp && { x: sp.x * S, y: sp.y * S, d: Rsp * 2 * S, tip: (Rsp - Lsp * tubeSlope) * 2 * S, limited: tubeSlope < tan, ok: sp.m > 0 && Rsp - Lsp * tubeSlope >= 1.5 * h }, mean: mean * S } };
     if (opt.keep) out.E = E; return out;
   }
   // A diagonal pair of inside samples on a grid face would give one edge four
@@ -1466,6 +1497,7 @@ let state = null, view = 'clay', busy = false, dirty = false, timer = 0, refit =
 const area = () => { if (P.bread === 'mie' && P.cut === 'slice') return P.width * P.scale; const a = P.len, b = PN.HASW.has(P.bread) ? P.width : P.len; return Math.sqrt(a * b * (P.cut === 'slice' ? .35 : 1)) * P.scale; };
 const stepOf = fine => {
   if (P.bread === 'mie' && P.cut === 'slice') return fine ? clamp(area() * .003, .28, 1.2) : clamp(area() / 145, .58, 4);
+  if (fine && P.bread === 'mie' && P.cut === 'half' && ['auto', 'fine'].includes(P.crumb)) return clamp(area() / 380, .35, 2.4);
   return fine ? clamp(area() / 225, .35, 2.4) : clamp(area() / 95, .8, 5);
 };
 function change(all, k) { if (['bake', 'shrink', 'plasterWall'].includes(k) && state) { if (k !== 'bake') { info(); if (k === 'plasterWall') { moldState = null; if (view === 'mold') setView('mold'); } return; } } clearTimeout(timer); moldState = null; dirty = true; if (!busy) rebuild(false); }
@@ -1478,7 +1510,7 @@ function clear(g) { g.traverse(o => { if (o.geometry) o.geometry.dispose(); }); 
 function show() {
   $('#loading').hidden = true; clear(group); bodyMesh = null; const B = state, v = view === 'mold' && !moldState ? 'parts' : view;
   if (v === 'mold') { const R = Math.max(...B.info.size) * .5 + P.plasterWall; moldState.blocks.forEach((b, i) => { const m = new THREE.Mesh(geom(b), mats.plaster[Math.min(3, i)]); m.position.set(...b.dir.map(d => d * R)); if (i === 1) m.position.z += 0; m.castShadow = m.receiveShadow = true; group.add(m); }); }
-  const shade = v === 'clay' && B.info.toast;
+  const shade = v === 'clay' && B.info.shadeCrumb;
   if (mats.clay.vertexColors !== shade) {
     mats.clay.vertexColors = shade;
     mats.clay.needsUpdate = true;
@@ -1517,7 +1549,7 @@ $$('#back button').forEach(b => b.onclick = () => backdrop(b.dataset.v));
 // ---------- six ----------
 let snapR = null; function snap(B, W, H, opt = {}) {
   if (!snapR) { snapR = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true }); setupR(snapR); snapR.env = new THREE.PMREMGenerator(snapR).fromScene(new THREE.RoomEnvironment(), .04).texture; } const R = snapR; R.setPixelRatio(1); R.setSize(W, H, false); R.toneMappingExposure = opt.exp || .85;
-  const s = new THREE.Scene(); s.background = new THREE.Color(opt.bg || 0xa9b5ad); s.environment = R.env; const mt = opt.parts ? mats.parts.clone() : opt.bread ? mats.bread.clone() : mats.clay.clone(); if (opt.clay) { mt.color.set(CLAYS[opt.clay].color); mt.roughness = CLAYS[opt.clay].rough; mt.clearcoat = 0; } mt.clippingPlanes = opt.parts ? [] : [CUT]; const shade = !opt.parts && !opt.bread && B.info.toast;
+  const s = new THREE.Scene(); s.background = new THREE.Color(opt.bg || 0xa9b5ad); s.environment = R.env; const mt = opt.parts ? mats.parts.clone() : opt.bread ? mats.bread.clone() : mats.clay.clone(); if (opt.clay) { mt.color.set(CLAYS[opt.clay].color); mt.roughness = CLAYS[opt.clay].rough; mt.clearcoat = 0; } mt.clippingPlanes = opt.parts ? [] : [CUT]; const shade = !opt.parts && !opt.bread && B.info.shadeCrumb;
   if (!opt.parts && !opt.bread) mt.vertexColors = shade;
   const m = new THREE.Mesh(geom(B, opt.parts ? partCols(B) : opt.bread ? B.col : shade ? crumbShade(B) : null), mt); m.castShadow = m.receiveShadow = true; s.add(m);
   if (opt.parts && B.lines) { const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.BufferAttribute(B.lines, 3)); s.add(new THREE.LineSegments(g, mats.line)); }
@@ -1583,9 +1615,14 @@ $('#export').onclick = async () => {
 PCOST.mount(() => state ? [{ parts: [{ name: P.name, mesh: { positions: state.pos, indices: state.idx }, k: 100 / (100 - P.shrink) }] }] : []);
 let b0 = 'photo'; try { b0 = localStorage.getItem('panis-back') || b0; const q = JSON.parse(localStorage.getItem('panis-last') || 'null'); if (q && PN.BREADS[q.bread]) P = { ...PN.defaults(q.bread), finish: 'biscuit', exRes: '0.4', name: PN.BREADS[q.bread].label, ...(q.vary === undefined ? { ...q, vary: PN.DEF.vary, irr: Math.max(q.irr, PN.defaults(q.bread).irr), pour: false } : q) }; } catch (e) { }
 // Direct links open a fresh design without overwriting the last session.
-const preset = new URLSearchParams(location.search).get('bread');
+const query = new URLSearchParams(location.search), preset = query.get('bread');
 const openPreset = preset === 'mie' || preset === 'croissant';
 if (openPreset) P = { ...PN.defaults(preset), seed: 3, name: PN.BREADS[preset].label, finish: 'biscuit', exRes: preset === 'mie' ? '0.3' : '0.4' };
+if (preset === 'mie' && ['half', 'whole'].includes(query.get('cut'))) {
+  P.cut = query.get('cut');
+  faceCut = P.cut === 'half';
+  P.exRes = faceCut ? '0.4' : '0.6';
+}
 backdrop(b0); setTool('look'); sync(); push(!openPreset); drawLib(); change();
 (function loop() { requestAnimationFrame(loop); if (!window.__still) { controls.update(); renderer.render(scene, camera); } })();
 window.__pn = { get P() { return P; }, get state() { return state; }, get busy() { return busy || dirty; }, accept, setView, render() { controls.update(); renderer.render(scene, camera); } };
