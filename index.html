@@ -107,7 +107,7 @@ button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid 
 <body>
 <div class="app">
   <aside class="side">
-    <div class="brand"><b>Panis</b><input id="name" aria-label="Design name" value="Croissant"><small class="note" style="white-space:nowrap;margin:0">v1.2.3</small></div>
+    <div class="brand"><b>Panis</b><input id="name" aria-label="Design name" value="Croissant"><small class="note" style="white-space:nowrap;margin:0">v1.2.4</small></div>
     <div class="tabs" role="tablist" style="grid-template-columns:repeat(6,auto)">
       <button role="tab" aria-selected="true" data-tab="bread">Bread</button>
       <button role="tab" aria-selected="false" data-tab="crust">Crust</button>
@@ -418,7 +418,9 @@ const PN = (() => {
     const arcL = L * (1 + .12 * p.bend / 100), path = bend => arc(arcL, bend, .1 * irr, zc, 360);
     let bend = bend0; if (p.close) { let a = 3.4, b = 8.5; for (let i = 0; i < 26; i++) { bend = (a + b) / 2; const q = path(bend); if (q[q.length - 1][0] - q[0][0] > p.gap) a = bend; else b = bend; } } // curl it until the two tips meet
     const pts = path(bend), ph = rnd() * .6 + .1, dir = rnd() < .5 ? 1 : -1, jl = [rnd(), rnd()], H = arcL / 2;
-    const bandMm = H / tw;
+    // Round the point where the two edges of the folded dough meet.
+    // Keep the rest of each wing unchanged, even on short, tightly rolled pieces.
+    const bandMm = H / tw, crown = Math.min(8, .4 * bandMm);
     function offset(q, sd, th) {
       return irr * (.13 * noise(q * 3 + sd * 9, th * 4, 2) + .05 * noise(q * 11 + sd * 5, Math.cos(th * TAU) * 2, Math.sin(th * TAU) * 2 + 6)) + jl[sd] * .3 * irr * q + VY * 3.2 * noise(q * 2.4 + sd * 7, 3.3, 84);
     }
@@ -438,11 +440,12 @@ const PN = (() => {
       return weight * lerp(-.55 * depth, d, sst(0, Math.min(1.55, .2 * bandMm), Math.min(e, u * bandMm)));
     }
     const fx = r => {
-      const s2 = 2 * r.s - 1, q = Math.abs(s2), th = Math.atan2(r.dz, r.q * r.sg * dir) / TAU;
+      const s2 = 2 * r.s - 1, dist = Math.abs(s2), t = Math.min(1, dist * H / crown);
+      const q = dist * t * (2 - t), th = Math.atan2(r.dz, r.q * r.sg * dir) / TAU;
       // At the angular wrap, +1 turn must also advance the layer index by one.
       // Overlap the two coordinates underneath and meet the two wings at the crown.
       // Blend offsets BEFORE choosing the fold, so a single edge runs through both.
-      const wrap = 1 - sst(-.42, -.12, th), right = sst(-4, 4, s2 * H);
+      const wrap = 1 - sst(-.42, -.12, th), right = sst(-crown, crown, s2 * H);
       let kap = (1 - q) * tw + th + ph;
       for (let sd = 0; sd < 2; sd++) {
         const side = sd ? right : 1 - right;
@@ -1505,10 +1508,11 @@ $('#export').onclick = async () => {
 // ---------- start ----------
 PCOST.mount(() => state ? [{ parts: [{ name: P.name, mesh: { positions: state.pos, indices: state.idx }, k: 100 / (100 - P.shrink) }] }] : []);
 let b0 = 'photo'; try { b0 = localStorage.getItem('panis-back') || b0; const q = JSON.parse(localStorage.getItem('panis-last') || 'null'); if (q && PN.BREADS[q.bread]) P = { ...PN.defaults(q.bread), finish: 'biscuit', exRes: '0.4', name: PN.BREADS[q.bread].label, ...(q.vary === undefined ? { ...q, vary: PN.DEF.vary, irr: Math.max(q.irr, PN.defaults(q.bread).irr), pour: false } : q) }; } catch (e) { }
-// A preset link opens a fresh slice without overwriting the previous session.
-const openToast = new URLSearchParams(location.search).get('bread') === 'mie';
-if (openToast) P = { ...PN.defaults('mie'), seed: 3, name: 'Pain de mie', finish: 'biscuit', exRes: '0.3' };
-backdrop(b0); setTool('look'); sync(); push(!openToast); drawLib(); change();
+// Direct links open a fresh design without overwriting the last session.
+const preset = new URLSearchParams(location.search).get('bread');
+const openPreset = preset === 'mie' || preset === 'croissant';
+if (openPreset) P = { ...PN.defaults(preset), seed: 3, name: PN.BREADS[preset].label, finish: 'biscuit', exRes: preset === 'mie' ? '0.3' : '0.4' };
+backdrop(b0); setTool('look'); sync(); push(!openPreset); drawLib(); change();
 (function loop() { requestAnimationFrame(loop); if (!window.__still) { controls.update(); renderer.render(scene, camera); } })();
 window.__pn = { get P() { return P; }, get state() { return state; }, get busy() { return busy || dirty; }, accept, setView, render() { controls.update(); renderer.render(scene, camera); } };
 

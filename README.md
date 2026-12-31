@@ -1,6 +1,6 @@
 # Panis Studio
 
-[Open Panis](https://thircuir-gif.github.io/bread/) · [Start with square toast](https://thircuir-gif.github.io/bread/?bread=mie)
+[Open Panis](https://thircuir-gif.github.io/bread/) · [Start with a croissant](https://thircuir-gif.github.io/bread/?bread=croissant) · [Start with square toast](https://thircuir-gif.github.io/bread/?bread=mie)
 
 A browser-based generator for breads for slip casting: croissants, pain de mie, baguettes, sourdough, brioche, pretzels, buns, baozi and more, whole, halved, sliced or split open, with crust, crumb and hand scoring.
 

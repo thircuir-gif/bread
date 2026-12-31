@@ -73,3 +73,24 @@ test('moon croissant also closes with a straight parting plane', () => {
   assert.equal(m.info.catches, 0);
   checkSolid(m);
 });
+
+test('default croissant has no knife-edge ridge at the crown', () => {
+  const m = PN.model({ ...PN.defaults('croissant'), seed: 3 });
+  function surface(x, y) {
+    assert.ok(m.col(x, y));
+    let low = 25, high = 55;
+    for (let i = 0; i < 16; i++) {
+      const z = (low + high) / 2;
+      if (m.at(z) > 0) low = z;
+      else high = z;
+    }
+    return (low + high) * .5;
+  }
+  // A high point less than a millimetre wide can become a thin fin in plaster.
+  for (let y = 15; y <= 39; y += 2) {
+    for (let x = -6; x <= 5; x += .25) {
+      const rise = surface(x, y) - Math.max(surface(x - .5, y), surface(x + .5, y));
+      assert.ok(rise < .75, 'narrow crown at ' + x + ', ' + y);
+    }
+  }
+});
