@@ -67,6 +67,7 @@ test('smooth pain de mie keeps long curves on all four sides, without local grai
     const q = { ...p, seed, cut, irr: .85, rough: 1.1, wrinkle: .95, blister: .8, crackle: .7 };
     // Older saved settings have the common crust parameters but no surface switch.
     delete q.mieTexture;
+    delete q.mieFine;
     const f = PN.model(q);
     const z = (cut === 'slice' ? q.sliceT : q.width) / 2;
     const ax = cut === 'slice' ? q.width / 2 : q.len / 2;
@@ -89,8 +90,8 @@ test('smooth pain de mie keeps long curves on all four sides, without local grai
   }
 });
 
-test('only a deliberate texture selection adds grain and blisters to pain de mie', () => {
-  const control = { ...p, cut: 'whole' };
+test('Smooth ignores the rustic crust controls unless Textured is selected', () => {
+  const control = { ...p, cut: 'whole', mieFine: false };
   const marks = { rough: 1, wrinkle: .95, crackle: .8, blister: 1 };
   const profile = props => {
     const f = PN.model({ ...control, ...props });
@@ -140,7 +141,7 @@ test('half loaf has fine grain at different cuts and a compressed transition to 
 
 test('loaf shoulders settle unevenly and continuously on both sides', () => {
   const heights = cut => {
-    const f = PN.model({ ...p, cut });
+    const f = PN.model({ ...p, cut, mieFine: false });
     return [-1, 1].map(side => Array.from({length: 161}, (_, i) => {
       assert.ok(f.col(i - 80, side * 40));
       return p.width + f.at(p.width);
@@ -154,4 +155,56 @@ test('loaf shoulders settle unevenly and continuously on both sides', () => {
     assert.ok(Math.abs(side[i-1] + side[i+1] - 2 * side[i]) < .01, 'sharp spot on a shoulder');
     assert.ok(Math.abs(side[i] - p.width) < 3, 'lid has lost its square outline');
   }
+});
+
+test('Fine adds adjustable shallow relief to the lid and sides, preserving the base and toast faces', () => {
+  assert.ok(p.mieFine && !p.mieTexture);
+  const sample = (cut, opts = {}) => {
+    const f = PN.model({ ...p, cut, ...opts });
+    const lid = [], sides = [], base = [];
+    const H = cut === 'slice' ? p.sliceT : p.width;
+    for (let x = -35; x <= 35; x += .5) {
+      assert.ok(f.col(x, 5));
+      lid.push(f.at(H));
+      base.push(f.at(0));
+      for (const y of [-50, 50]) {
+        assert.ok(f.col(x, y));
+        sides.push(f.at(H / 2));
+      }
+    }
+    return { lid, sides, base };
+  };
+  for (const cut of ['whole', 'half', 'slice']) {
+    const fine = sample(cut), smooth = sample(cut, { mieFine: false });
+    const faint = sample(cut, { mieGrain: p.mieGrain / 2 });
+    assert.deepEqual(fine.base, smooth.base);
+    if (cut === 'slice') assert.deepEqual(fine.lid, smooth.lid);
+    for (const group of cut === 'slice' ? ['sides'] : ['sides', 'lid']) {
+      const changes = fine[group].map((v, i) => v - smooth[group][i]);
+      assert.ok(changes.some(v => v > .01) && changes.some(v => v < -.01));
+      assert.ok(changes.every(v => Math.abs(v) < .085), 'excessive crust relief');
+      assert.ok(changes.every((v, i) => Math.abs(faint[group][i] - smooth[group][i] - v / 2) < 1e-6));
+    }
+  }
+});
+
+test('the fine crust crosses the parting line smoothly while retaining the pull slope', () => {
+  const q = { ...p, cut: 'whole', width: 80, len: 135, mieGrain: 1 };
+  const m = PN.build(q, .4, { keep: true, check: true });
+  dimensions(m, [135, 80, 80]);
+  const { nx, ny, nz, z0, h, F } = m.E;
+  const k = Math.round((q.width / 2 - z0) / h), model = PN.model(q);
+  let count = 0;
+  for (let column = 0; column < nx * ny; column++) {
+    const mid = column * nz + k;
+    if (Math.abs(F[mid]) > .26) continue;
+    count++;
+    assert.ok(Math.abs(2 * F[mid] - F[mid - 1] - F[mid + 1]) < .025 * h, 'parting ridge');
+    for (const dir of [-1, 1]) for (let n = 1; n <= 60; n++) {
+      const i = mid + n * dir, z = z0 + (k + n * dir) * h;
+      const required = model.recede(z) - model.recede(z - dir * h);
+      assert.ok(F[i - dir] - F[i] >= required - 1e-6, 'lost side draft');
+    }
+  }
+  assert.ok(count > 800);
 });
