@@ -4,7 +4,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 
-const page = fs.readFileSync(path.join(__dirname, '..', 'index.html'), 'utf8');
+const page = fs.readFileSync(process.env.STUDIO_PAGE || path.join(__dirname, '..', 'index.html'), 'utf8');
 const core = page.split('<script id="core">')[1].split('</script>')[0];
 // Expose the unsampled field in this test only. Draft must not hide a broken wrap.
 const PN = Function(core.replace('return { build, molds,', 'return { model, build, molds,') + ';return PN;')();
