@@ -107,7 +107,7 @@ button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid 
 <body>
 <div class="app">
   <aside class="side">
-    <div class="brand"><b>Panis</b><input id="name" aria-label="Design name" value="Croissant"><small class="note" style="white-space:nowrap;margin:0">v1.2.5</small></div>
+    <div class="brand"><b>Panis</b><input id="name" aria-label="Design name" value="Croissant"><small class="note" style="white-space:nowrap;margin:0">v1.2.6</small></div>
     <div class="tabs" role="tablist" style="grid-template-columns:repeat(6,auto)">
       <button role="tab" aria-selected="true" data-tab="bread">Bread</button>
       <button role="tab" aria-selected="false" data-tab="crust">Crust</button>
@@ -655,7 +655,10 @@ const PN = (() => {
       const pocket = pores(map, x, y);
       const face = kind === 'fine' ? p.crumbDepth * pocket
         : crumb(kind, edge, clamp(1 - edge / b, 0, 1), Math.atan2(y, x), x, y, p.crumbDepth, pocket);
-      return clamp(cut + lerp(skin, .25 + face, rim) + .67 * split, .01, H * .26);
+      // Compression against the crust affects deep bubbles on either cut face.
+      // Leave the fine cut marks, torn rim and central crumb untouched.
+      const packed = kind === 'fine' ? .48 * (1 - sst(0, 5, gap)) * Math.max(0, face - .38) : 0;
+      return clamp(cut + lerp(skin, .25 + face - packed, rim) + .67 * split, .01, H * .26);
     }
     let x, y, edge, low, high, score, wrinkle;
     M.col = (X, Y) => {
@@ -1145,8 +1148,44 @@ for (let e = 0; e < 4; e++) { T.set(A); let hit = 0; for (let q = ny + 1; q < nx
 
   // ---------- plaster mold ----------
   // blocks around the bread; the parting carries small cones so the parts find each other
+  // Keep the master's samples through the cavity. Farther out in the plaster
+  // use wider cells. Cap the actual padded grid before allocating either array.
+  function moldGrid(lo, hi, low, high, step, scale, budget) {
+    if (!(step > 0 && scale > 0) || ![step, scale, ...lo, ...hi, ...low, ...high].every(Number.isFinite)
+      || high.some((v, d) => v < low[d])) throw Error('Check model dimensions before making the mold.');
+    for (let hm = step; ; ) {
+      const outer = Math.max(hm, Math.min(4 * hm, 1.2 / scale));
+      const axes = lo.map((a, d) => {
+        const start = low[d] - 3 * hm, span = Math.ceil((high[d] - low[d]) / hm) + 6;
+        const left = Math.max(0, Math.ceil((start - a) / outer)) + 2;
+        const right = Math.max(0, Math.ceil((hi[d] - start - span * hm) / outer)) + 2;
+        return Float64Array.from({ length: left + span + 1 + right }, (_, i) => {
+          const j = i - left, u = clamp(j, 0, span);
+          return start + u * hm + (j - u) * outer;
+        });
+      });
+      const N = axes.map(a => a.length), count = N[0] * N[1] * N[2];
+      if (count <= budget) return { axes, N, hm };
+      hm *= Math.max(1.025, Math.cbrt(count / budget));
+    }
+  }
+  function moldMesh(block, axes) {
+    if (!axes) return nets(block);
+    // Extract in grid coordinates, then map position and normal to millimetres.
+    const m = nets({ ...block, h: 1, x0: 0, y0: 0, z0: 0 }), { pos, nor } = m;
+    for (let v = 0; v < pos.length; v += 3) {
+      for (let d = 0; d < 3; d++) {
+        const a = axes[d], x = pos[v + d], i = Math.min(a.length - 2, Math.floor(x)), delta = a[i + 1] - a[i];
+        pos[v + d] = a[i] + (x - i) * delta;
+        nor[v + d] /= delta;
+      }
+      const len = Math.hypot(nor[v], nor[v + 1], nor[v + 2]) || 1;
+      for (let d = 0; d < 3; d++) nor[v + d] /= len;
+    }
+    return m;
+  }
   function molds(E, hmF) {
-    const S = E.S, w = E.p.plasterWall / S, hm = hmF / S, { F, nx, ny, nz, h, x0, y0, z0, caps } = E; let bb = [1e9, 1e9, 1e9, -1e9, -1e9, -1e9];
+    const S = E.S, w = E.p.plasterWall / S, { F, nx, ny, nz, h, x0, y0, z0, caps } = E; let bb = [1e9, 1e9, 1e9, -1e9, -1e9, -1e9];
     for (let i = 0; i < nx; i++) for (let j = 0; j < ny; j++) for (let k = 0, q = (i * ny + j) * nz; k < nz; k++) if (F[q + k] > 0) { bb = [Math.min(bb[0], i), Math.min(bb[1], j), Math.min(bb[2], k), Math.max(bb[3], i), Math.max(bb[4], j), Math.max(bb[5], k)]; }
     const lo = [x0 + bb[0] * h - w, y0 + bb[1] * h - w, E.Lsp ? z0 + bb[2] * h + .6 : -w], hi = [x0 + bb[3] * h + w, y0 + bb[4] * h + w, z0 + bb[5] * h + w];
     if (E.Lsp && -lo[2] < w * .8) lo[2] = -Math.max(E.Lsp - .6 / S, 1);
@@ -1155,14 +1194,17 @@ for (let e = 0; e < 4; e++) { T.set(A); let hit = 0; for (let q = ny + 1; q < nx
     const kr = Math.min(9 / S, w * .32), c0 = caps.find(c => c.s < 0), c1 = caps.find(c => c.s > 0), xa = c0 ? c0.d : lo[0], xb = c1 ? c1.d : hi[0], keys = [[xa + w * .5, lo[1] + w * .45], [xb - w * .5, lo[1] + w * .45], [xa + w * .5, hi[1] - w * .45], [xb - w * .5, hi[1] - w * .45]].filter(q => q[0] > lo[0] && q[0] < hi[0]);
     const cone = (d) => d < kr ? kr * .75 * (1 - Math.pow(d / kr, 1.6)) : 0, P = (x, y) => { let v = E.part(x, y); keys.forEach((q, i) => v += cone(Math.hypot(x - q[0], y - q[1]) * (i === 0 ? 1.25 : 1))); return v; };
     const zP = (lo[2] + hi[2]) / 2, face = (c, y, z) => c.d + c.s * (Math.max(cone(Math.hypot(y - lo[1] - w * .4, z - zP)), cone(Math.hypot(y - hi[1] + w * .4, z - zP))));
-    const N = [0, 1, 2].map(q => Math.ceil((hi[q] - lo[q]) / hm) + 5), O = lo.map(v => v - 2 * hm), out = [];
+    const grid = hmF == null ? moldGrid(lo, hi, [x0 + bb[0] * h, y0 + bb[1] * h, z0 + bb[2] * h],
+      [x0 + bb[3] * h, y0 + bb[4] * h, z0 + bb[5] * h], h, S, 28e6) : null;
+    const hm = grid ? grid.hm : hmF / S, axes = grid && grid.axes;
+    const N = grid ? grid.N : lo.map((v, q) => Math.ceil((hi[q] - v) / hm) + 5), O = lo.map(v => v - 2 * hm), out = [];
     for (let b = 0; b < 2 + caps.length; b++) {
       const G = new Float32Array(N[0] * N[1] * N[2]);
-      for (let i = 0; i < N[0]; i++) for (let j = 0; j < N[1]; j++) { const x = O[0] + i * hm, y = O[1] + j * hm, pz = P(x, y); for (let k = 0; k < N[2]; k++) { const z = O[2] + k * hm; let v = Math.min(x - lo[0], hi[0] - x, y - lo[1], hi[1] - y, z - lo[2], hi[2] - z); if (v > -2 * hm) { if (b < 2) { v = Math.min(v, b ? pz - z : z - pz); for (const c of caps) { v = Math.min(v, (face(c, y, z) - x) * c.s); const r = relAt(c, y, z), e = (c.d - x) * c.s; if (r > .02 && e < r + 2) v = Math.min(v, -hm); } } else { const c = caps[b - 2], r = relAt(c, y, z); v = Math.min(v, Math.max((x - face(c, y, z)) * c.s, r > .02 ? r + 1 - (c.d - x) * c.s : -99)); } v = Math.min(v, -at(x, y, z)); } G[(i * N[1] + j) * N[2] + k] = v; } }
-      const block = { F: G, nx: N[0], ny: N[1], nz: N[2], h: hm, x0: O[0], y0: O[1], z0: O[2], precise: E.precise };
-      if (E.precise) joinDiagonals(block, null, true);
-      const m = nets(block); for (let v = 0; v < m.pos.length; v++) m.pos[v] *= S; const c = caps[b - 2];
-      out.push({ name: b === 0 ? 'top' : b === 1 ? 'bottom' : c.kind === 'roll' ? (c.s < 0 ? 'left-end' : 'right-end') : c.s < 0 ? 'cut-face-left' : 'cut-face', dir: b === 0 ? [0, 0, 1] : b === 1 ? [0, 0, -1] : [c.s, 0, 0], pos: m.pos, idx: m.idx, nor: m.nor, volume: volume(m) });
+      for (let i = 0; i < N[0]; i++) for (let j = 0; j < N[1]; j++) { const x = axes ? axes[0][i] : O[0] + i * hm, y = axes ? axes[1][j] : O[1] + j * hm, pz = P(x, y); for (let k = 0; k < N[2]; k++) { const z = axes ? axes[2][k] : O[2] + k * hm; let v = Math.min(x - lo[0], hi[0] - x, y - lo[1], hi[1] - y, z - lo[2], hi[2] - z); if (v > -2 * hm) { if (b < 2) { v = Math.min(v, b ? pz - z : z - pz); for (const c of caps) { v = Math.min(v, (face(c, y, z) - x) * c.s); const r = relAt(c, y, z), e = (c.d - x) * c.s; if (r > .02 && e < r + 2) v = Math.min(v, -hm); } } else { const c = caps[b - 2], r = relAt(c, y, z); v = Math.min(v, Math.max((x - face(c, y, z)) * c.s, r > .02 ? r + 1 - (c.d - x) * c.s : -99)); } v = Math.min(v, -at(x, y, z)); } G[(i * N[1] + j) * N[2] + k] = v; } }
+      const block = { F: G, nx: N[0], ny: N[1], nz: N[2], h: hm, x0: O[0], y0: O[1], z0: O[2], precise: !!axes || E.precise };
+      if (block.precise) joinDiagonals(block, null, true);
+      const m = moldMesh(block, axes); for (let v = 0; v < m.pos.length; v++) m.pos[v] *= S; const c = caps[b - 2];
+      out.push({ step: hm * S, name: b === 0 ? 'top' : b === 1 ? 'bottom' : c.kind === 'roll' ? (c.s < 0 ? 'left-end' : 'right-end') : c.s < 0 ? 'cut-face-left' : 'cut-face', dir: b === 0 ? [0, 0, 1] : b === 1 ? [0, 0, -1] : [c.s, 0, 0], pos: m.pos, idx: m.idx, nor: m.nor, volume: volume(m) });
     }
     return out;
   }
@@ -1178,9 +1220,9 @@ onmessage = e => {
   const { id, type, p, h, opt } = e.data;
   try {
     const B = PN.build(p, h, { colour: true, lines: type !== 'thumb', keep: type === 'mold' || (opt && opt.molds), check: type === 'export' }), tr = [];
-    if (B.E) { B.blocks = PN.molds(B.E, opt.hm); delete B.E; for (const b of B.blocks) tr.push(b.pos.buffer, b.idx.buffer, b.nor.buffer); }
+    if (B.E) { B.blocks = PN.molds(B.E, opt.hm); delete B.E; if (type !== 'export') for (const b of B.blocks) tr.push(b.pos.buffer, b.idx.buffer, b.nor.buffer); }
     B.info.volume = PN.volume(B);
-    if (type === 'export') { const k = 100 / (100 - p.shrink); B.stl = PN.stl(B, k); tr.push(B.stl.buffer); if (B.blocks) for (const b of B.blocks) { b.stl = PN.stl(b, k); tr.push(b.stl.buffer); } }
+    if (type === 'export') { const k = 100 / (100 - p.shrink); B.stl = PN.stl(B, k); tr.push(B.stl.buffer); if (B.blocks) for (const b of B.blocks) { b.stl = PN.stl(b, k); tr.push(b.stl.buffer); delete b.pos; delete b.idx; delete b.nor; } }
     tr.push(B.pos.buffer, B.idx.buffer, B.nor.buffer, B.cls.buffer); if (B.col) tr.push(B.col.buffer); if (B.lines) tr.push(B.lines.buffer);
     postMessage({ id, res: B }, tr);
   } catch (err) { postMessage({ id, error: String(err && err.message || err) }); }
@@ -1495,7 +1537,7 @@ $('#export').onclick = async () => {
   const btn = $('#export'), msg = $('#exMsg'), say = (c, t) => { msg.innerHTML = `<div class="${c}"></div>`; msg.firstChild.textContent = t; }; btn.disabled = true; say('note', 'Building the print mesh. Large breads at fine detail take a few minutes…');
   try {
     const p = JSON.parse(JSON.stringify(P)), s = state.info.size, k = 100 / (100 - p.shrink), vol = (s[0] + 6) * (s[1] + 6) * (s[2] + (p.pour ? p.spareLen : 0) + 8), hmin = Math.cbrt(vol / 8e7), h = Math.max(+p.exRes, hmin), base = (p.name || 'bread').replace(/[^\p{L}\w\- ]+/gu, '').trim().replace(/\s+/g, '-').toLowerCase() || 'bread', files = {};
-    if (!side) side = spawn(); const B = await job(side, 'export', p, h, { molds: $('#exMold').checked, hm: clamp(area() / 160, .8, 3) }), I = B.info;
+    if (!side) side = spawn(); const B = await job(side, 'export', p, h, { molds: $('#exMold').checked }), I = B.info;
     if (I.spare && !I.spare.ok) throw Error('Tube does not fit at this resolution. Choose a finer mesh, adjust the diameter or turn it off.');
     if (I.catchArea > 2) throw new Error(`${Math.ceil(I.catchArea)} mm² of this bread would still catch in the mold, so nothing was saved. Change the last setting a little, or take back the last mark.`);
     files[`print/${base}.stl`] = B.stl; const pl = B.blocks || []; for (const b of pl) files[`mold/${base}-mold-${b.name}.stl`] = b.stl;
@@ -1503,7 +1545,7 @@ $('#export').onclick = async () => {
     if ($('#exPics').checked) { say('note', 'Taking pictures…'); const sd = sided(p); files[`${base}-porcelain.png`] = await png(snap(B, 1800, 1300, { side: sd })); files[`${base}-as-bread.png`] = await png(snap(B, 1800, 1300, { side: sd, bread: 1 }));
       const cv = document.createElement('canvas'); cv.width = 2100; cv.height = 860; const c = cv.getContext('2d'); c.fillStyle = '#fff'; c.fillRect(0, 0, 2100, 860); c.fillStyle = '#1f1d1a'; c.font = '600 30px Figtree, sans-serif'; c.fillText(`${p.name}: ${I.parts} mold parts, parting lines in red`, 30, 48); c.font = '20px Figtree, sans-serif'; c.fillStyle = '#6c675f'; c.fillText('Sand: top part. Blue: bottom part. Green and ochre: cut faces.', 30, 80);
       const V = [[0, .02, 'Side'], [sd ? 1.57 : -.5, sd ? .02 : .8, sd ? 'Cut face' : 'From above'], [0, -1.56, I.spare ? 'From below, onto the pour spare' : 'From below']]; V.forEach(([az, el, t], i) => { c.drawImage(snap(B, 700, 700, { parts: 1, bg: 0xffffff, az, el, exp: .95 }), i * 700, 110); c.fillStyle = '#1f1d1a'; c.fillText(t, i * 700 + 30, 840); }); files[`${base}-mold-lines.png`] = await png(cv); }
-    files['README.txt'] = fflate.strToU8(`Panis Studio: ${p.name}\n\nFired size ${s.map(v => Math.round(v)).join(' x ')} mm. ${CLAYS[p.clay].name}, ${p.shrink}% shrinkage, so the print is enlarged x${k.toFixed(3)} to ${s.map(v => Math.round(v * k)).join(' x ')} mm${I.spare ? ' (without the spare)' : ''}. All files in millimetres, Z up.\nMesh detail ${h.toFixed(2)} mm fired, ${I.tris.toLocaleString('en')} triangles${I.open ? `, ${I.open} open edges` : ', closed mesh'}.\n\nMOLD: ${I.parts} PARTS\nTop: lifts straight up. Bottom: pulls straight down${I.spare ? `, with the pour hole (${Math.round(I.spare.d)} mm fired)` : '. There is no pour hole in these files: cut one where it suits you'}.${I.caps.length ? ` ${I.caps.length === 1 ? 'Cut face: one part that pulls straight out from the face' : 'End faces: one part each, pulled straight out along the bread'}. Take the face parts off first.` : ''}\n${p.parting === 'flat' ? 'The parting line is flat.' : 'The parting line runs along the widest level of the bread and moves gently up and down with it: bed the print in clay up to the red line in the mold-lines picture.'}\nNo undercuts: every surface was checked against its own pulling direction${I.catches ? ` (${I.catchArea.toFixed(1)} mm2 of specks below casting size remain)` : ''}. Body draft setting ${p.draft} degrees.\n${I.spare ? `Printed tube Ø${(I.spare.d*k).toFixed(1)} mm at base, Ø${(I.spare.tip*k).toFixed(1)} mm nominal tip. Check drainage and trim at leather-hard.\n` : ''}\nPlaster walls ${p.plasterWall} mm. This design was checked on the computer, not test cast.\n`);
+    files['README.txt'] = fflate.strToU8(`Panis Studio: ${p.name}\n\nFired size ${s.map(v => Math.round(v)).join(' x ')} mm. ${CLAYS[p.clay].name}, ${p.shrink}% shrinkage, so the print is enlarged x${k.toFixed(3)} to ${s.map(v => Math.round(v * k)).join(' x ')} mm${I.spare ? ' (without the spare)' : ''}. All files in millimetres, Z up.\nMesh detail ${h.toFixed(2)} mm fired, ${I.tris.toLocaleString('en')} triangles${I.open ? `, ${I.open} open edges` : ', closed mesh'}.${pl.length ? ' Cavity grid ' + pl[0].step.toFixed(3) + ' mm fired.' : ''}\n\nMOLD: ${I.parts} PARTS\nTop: lifts straight up. Bottom: pulls straight down${I.spare ? `, with the pour hole (${Math.round(I.spare.d)} mm fired)` : '. There is no pour hole in these files: cut one where it suits you'}.${I.caps.length ? ` ${I.caps.length === 1 ? 'Cut face: one part that pulls straight out from the face' : 'End faces: one part each, pulled straight out along the bread'}. Take the face parts off first.` : ''}\n${p.parting === 'flat' ? 'The parting line is flat.' : 'The parting line runs along the widest level of the bread and moves gently up and down with it: bed the print in clay up to the red line in the mold-lines picture.'}\nNo undercuts: every surface was checked against its own pulling direction${I.catches ? ` (${I.catchArea.toFixed(1)} mm2 of specks below casting size remain)` : ''}. Body draft setting ${p.draft} degrees.\n${I.spare ? `Printed tube Ø${(I.spare.d*k).toFixed(1)} mm at base, Ø${(I.spare.tip*k).toFixed(1)} mm nominal tip. Check drainage and trim at leather-hard.\n` : ''}\nPlaster walls ${p.plasterWall} mm. This design was checked on the computer, not test cast.\n`);
     const n = Object.keys(files).length, zip = fflate.zipSync(files, { level: 4 }); if (!dl && window.__testDl) dl = window.__testDl; const data = new Blob([zip], { type: 'application/zip' }), sz = (zip.length / 1e6).toFixed(1);
     if (!dl) { say('warn', 'Downloads are not available in this view. Open the page in claude.ai or the Claude app to save the file.'); return; } say('note', `The zip is ready (${sz} MB). Confirm the download…`); await dl.save({ filename: base + '.zip', data });
     say('ok', `Saved ${base}.zip: ${n} files, ${sz} MB, mesh detail ${h.toFixed(2)} mm${h > +p.exRes + .001 ? ' (the finest that fits in memory for this size)' : ''}.`);
