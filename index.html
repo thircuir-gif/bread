@@ -107,7 +107,7 @@ button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid 
 <body>
 <div class="app">
   <aside class="side">
-    <div class="brand"><b>Panis</b><input id="name" aria-label="Design name" value="Croissant"><small class="note" style="white-space:nowrap;margin:0">v1.4.0</small></div>
+    <div class="brand"><b>Panis</b><input id="name" aria-label="Design name" value="Croissant"><small class="note" style="white-space:nowrap;margin:0">v1.4.1</small></div>
     <div class="tabs" role="tablist" style="grid-template-columns:repeat(6,auto)">
       <button role="tab" aria-selected="true" data-tab="bread">Bread</button>
       <button role="tab" aria-selected="false" data-tab="crust">Crust</button>
@@ -172,9 +172,15 @@ button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid 
         <p class="note" id="pourNote"></p>
         <h3>Mold</h3>
         <div id="moldMsg"></div>
+        <div id="canMold" hidden>
+          <div class="seg" id="canSplit"><button data-v="radial">3 + 1 · Full crust</button><button data-v="simple">Two halves</button></div>
+          <p class="note" id="canNote"></p>
+        </div>
+        <div id="partingOptions">
         <div class="grp">Parting line</div>
         <div class="seg" id="parting"><button data-v="follow">Follows the bread</button><button data-v="flat">Straight cut</button></div>
         <p class="note">Follows the bread keeps the shape truest: the line runs gently along the widest level. Straight cut is flat and simpler to bed in clay, and lifts the thin ends a little.</p>
+        </div>
         <div id="sl-mold"></div>
         <div class="kv" id="plaster"><span>Open the Mold view to estimate the plaster</span><span></span></div>
       </section>
@@ -925,10 +931,10 @@ const PN = (() => {
     const M = domeModel(p, D, { colfx, join, ...square(a * 1.05, b * 1.06), top: Ht + 1.42 * hb + 9, base: 3.5 }); M.crumb = 'fine'; return M;
   };
   // A single interval of pastry at each (x,y). Both faces carry real relief
-  // and meet at the widest contour, so the two plaster pieces pull apart in Z.
+  // and meet at the widest contour. The whole cannelé can also split radially.
   function pastry(p, a, b, part, height, section, side, round, dome) {
     const M = { ...square(a, b), top: height + 8, part, S: [], crumb: 'fine', pastry: true, golden: true };
-    const c = { low: 0, dark: 0, pale: 0, skin: 1, grainZ: 1, score: 0 };
+    const c = { low: 0, dark: 0, pale: 0, skin: 1, score: 0 };
     M.col = (x, y) => {
       c.x = x; c.y = y;
       if (section(c, x, y) === false) return false;
@@ -942,7 +948,7 @@ const PN = (() => {
         smin(side(c, z), Math.min(z - c.low, c.high - topZ), round(c, z));
       if (Math.abs(f) < 3.2 + 3.5 * p.crack) {
         if (AX.on) { AX.dark += c.dark; AX.pale = Math.max(AX.pale, c.pale); }
-        f += c.skin * sst(.1, 2.2, z) * crust(p, c.x, c.y, z * c.grainZ, up, 0);
+        f += c.skin * sst(.1, 2.2, z) * crust(p, c.x, c.y, z, up, 0);
       }
       return f;
     };
@@ -997,31 +1003,66 @@ const PN = (() => {
   };
   B.cannele = (p, rnd) => {
     const R = p.len / 2, H = 2.04 * R * p.plump, split = .067 * H;
-    const n = Math.round(p.cuts), phase = TAU * rnd(), depth = Math.min(.21 * R, p.flute);
-    return pastry(p, 1.04 * R, 1.04 * R, split, H * 1.08, (c, x, y) => {
+    const n = Math.round(p.cuts), phase = TAU * rnd(), depth = Math.min(.21 * R, p.flute * Math.min(1, R / 27.5));
+    // The three side blocks slide along the table after lifting the crown.
+    const radial = p.cut === 'whole' && !p.simpleMold;
+    const crown = .775 * H;
+    const dirs = Array.from({length:3}, (_, i) => {
+      const a = -phase / n + (i + .5) * TAU / 3;
+      return [Math.cos(a), Math.sin(a), 0];
+    });
+    // Use a fixed texture scale through the shoulder. Changing the Z
+    // frequency across a flute compresses the grain into horizontal stripes.
+    const grain = Math.min(1.6, p.rough * 2.8);
+    const M = pastry(p, 1.04 * R, 1.04 * R, split, H * 1.08, (c, x, y) => {
       const r = Math.hypot(x, y), u = x / R, v = y / R, q = r / R;
       if (r > 1.04 * R + 5) return false;
-      const a = n * Math.atan2(y, x) + phase, valley = fluteValley(a);
+      const angle = Math.atan2(y, x), a = n * angle + phase;
+      const valley = (1 - Math.sqrt(.57 + .43 * Math.cos(a))) / (1 - Math.sqrt(.14));
+      // At a grazing angle, reduce relief on the receding flank of each
+      // flute. Preserve full detail on its outward-facing surface.
+      const dir = dirs[sector(dirs, x, y)];
+      const along = dir[0]*u + dir[1]*v, across = dir[0]*v - dir[1]*u;
+      const slope = n * depth * .215 * Math.sin(a) /
+        ((1 - Math.sqrt(.14)) * Math.sqrt(.57 + .43 * Math.cos(a)));
+      const cosine = (along - slope * across / Math.max(r, 1)) / Math.max(q, .1);
+      c.contact = radial ? .05 + .95 * sst(.08, .91, cosine) : 1;
       const cast = noise(1.7 * u, 1.7 * v, 52), swell = noise(3 * u, 3 * v, 53);
-      c.edge = R * (1 + .021 * p.irr * cast) - r - depth * valley;
-      // The ribs turn over the shoulder as petals around a closed well.
+      c.edge = R * (1 + .028 * p.irr * cast) - r - depth * valley;
       const petal = valley * sst(.32, .605, q);
       const well = 1 - sst(.15, .462, q + .025 * p.irr * swell - .037 * petal);
-      c.high = H + R * (.052 * p.irr * swell - .316 * p.dimple * well - .28 * (Math.max(.285, q) - .51) ** 2)
+      c.high = H + R * (.063 * p.irr * swell - .316 * p.dimple * well - .28 * (Math.max(.285, q) - .51) ** 2)
         - depth * .68 * petal;
-      // Occasional tiny baked bubbles at the rim of the well, clear of the walls.
-      if (q > .27 && q < .8 && p.rough) {
-        worley2(x / 6.3, y / 6.3, 64);
-        const pit = 1 - sst(.024, .089 + .104 * W.id, W.d1);
-        const band = sst(.27, .39, q) * sst(.8, .63, q);
-        c.high -= Math.min(1, 1.95 * p.rough) * band * pit * sst(.53, .82, W.id);
+      // Bubbles collect in small patches around the well, breaking at the
+      // tops of the ribs. Leave quiet patches and vary the pit aspect ratio.
+      if (grain && q > .16 && q < .97) {
+        const patch = sst(-.6, .45, noise(x * .13, y * .13, 67));
+        worley2(x / 2.77 + .15 * swell, y / 2.47 + .2 * cast, 64 + SEED);
+        const hole = 1 - sst(.03, .18 + .27 * W.id, W.d1);
+        c.high -= grain * (.15 + .39 * patch) * hole * sst(.12, .66, W.id)
+          * sst(.16, .37, q) * sst(.97, .69, q);
       }
       c.dark = .084 * (1 - valley); c.pale = .26 * well;
-      // Keep the long walls quiet in the direction of withdrawal.
-      c.grainZ = .32 + .68 * sst(.04, .32, c.edge / R);
-      c.skin = .59 + .19 * swell;
-    }, (c, z) => c.edge - R * (.145 * Math.max(0, (z - split) / (H - split)) + .051 * Math.max(0, 1 - z / split) ** 2),
-    (c, z) => R * lerp(.126, .37, sst(.45 * H, .88 * H, z)));
+      c.skin = (.97 + .22 * swell) * lerp(1, c.contact, sst(.48, .69, q));
+      c.relief = c.contact * (.83 + .32 * swell) * sst(.3, .55, q);
+    }, (c, z) => {
+      const side = c.edge - R * (.145 * Math.max(0, (z - split) / (H - split)) + .051 * Math.max(0, 1 - z / split) ** 2);
+      if (!grain || Math.abs(side) > 2.5 || z < .035 * H || z > .94 * H) return side;
+      const { x, y } = c;
+      const patch = sst(-.46, .48, noise(.091*x, .091*y, .11*z + 9));
+      const skin = grain * c.relief * sst(.035*H, .14*H, z) * sst(.94*H, .75*H, z);
+      // Irregular clusters of burst bubbles in the caramelised skin.
+      // Sample in space so none of the flutes carries a UV seam.
+      worley3(x / 2.38, y / 2.38, z / 2.57, SEED + 84);
+      const pit = (1 - sst(.02, .25 + .24 * W.id, W.d1)) * sst(.13, .7, W.id);
+      const fleck = fbm(.62 * x + 11, .62 * y, .67 * z);
+      return side + skin * (.32 + .85 * patch) * (.245 * fleck - .61 * pit);
+    }, (c, z) => R * lerp(.126, .37, sst(.45 * H, .88 * H, z)));
+    if (radial) {
+      // Centre each joint on a crest for the traditional twelve flutes.
+      M.radial = { crown, dirs };
+    }
+    return M;
   };
   B.braid = (p, rnd) => {
     // The three ropes orbit a sideways figure eight. One sixth of a turn
@@ -1309,12 +1350,12 @@ const PN = (() => {
       // the heel. Only the far ends of the channels scallop the lip.
       const angle = Math.atan2(t, 1.45 + u);
       const phase = angle * n / 1.185 + (n % 2 ? 0 : .5) + VY * .56 * noise(angle * 4, 1, 12);
-      const valley = fluteValley(TAU * phase);
-      const fan = sst(-1, -.35, u) * (1 + VY * rise);
+      const valley = (1 - Math.sqrt(.56 + .44 * Math.cos(TAU * phase))) / (1 - Math.sqrt(.12));
+      const fan = sst(-.9, -.27, u) * (1 + VY * rise);
       const flute = depth * (.42 - valley) * fan;
       c.edge = (1 - q) * b + .34 * flute * sst(-.18, .73, u) + .32 * irr * rise;
       c.rib = lerp(1 - c.edge / b, q, sst(.1, 5, c.edge)) ** 2;
-      c.puff = H * (11.66 + 1.32 * u + .27 * irr * rise) + 1.15 * flute;
+      c.puff = H * (12.17 - 2.37 * u + .27 * irr * rise) + 1.15 * flute;
       c.rise = rise;
       return true;
     }
@@ -1322,20 +1363,27 @@ const PN = (() => {
       const t = Math.max(0, d - lip) / c.puff;
       return b * (1 - Math.sqrt(c.rib + t * t)) - .059 * d;
     }
-    // Seat a small patch of the deepest ridges regardless of rib parity.
+    // The lowest rib touches the plane at its own tangent. Locate that
+    // point without cutting all the neighbouring crests to the same height.
     const sample = {};
-    let deepest = 0;
-    for (let i = -8; i <= 15; i++) for (let j = -18; j <= 18; j++) {
-      if (!shell(sample, i / 20, j / 36) || underside(sample, deepest) <= 0) continue;
+    let split = 0, deepestX = 0, deepestY = 0;
+    function probe(x, y) {
+      if (!shell(sample, x, y) || underside(sample, split) <= 0) return;
       let high = lip + sample.puff;
-      for (let k = 0; k < 10; k++) {
-        const mid = (high + deepest) / 2;
-        if (underside(sample, mid) > 0) deepest = mid; else high = mid;
+      for (let k = 0; k < 16; k++) {
+        const mid = (high + split) / 2;
+        if (underside(sample, mid) > 0) split = mid; else high = mid;
       }
+      deepestX = x; deepestY = y;
     }
-    const split = deepest - .94 * H;
+    for (let i = -8; i <= 15; i++) for (let j = -22; j <= 22; j++) probe(i / 20, j / 44);
+    for (let step = .025; step > .0001; step *= .5) {
+      const x = deepestX, y = deepestY;
+      for (let i = -1; i <= 1; i++) for (let j = -1; j <= 1; j++) probe(x + i * step, y + j * step);
+    }
     return pastry(p, a * 1.09, b * 1.1, split, split + 9 * H + 1.18 * bump, (c, x, y) => {
       if (!shell(c, x / a, y / b)) return false;
+      c.low = -Infinity; // the curved shell itself closes the underside
       const dx = (x - a * hx) / radius, dy = (y - b * hy) / radius;
       // Oven spring lifts the whole surface, with a steeper rise on
       // the broad side and a long taper into the heel.
@@ -1350,7 +1398,7 @@ const PN = (() => {
       if (p.rough && edge > 0) {
         worley2(x / 2.75, y / 2.75, 93 + SEED);
         const hole = sst(.085 + .137 * W.id, 0, W.d1) * sst(.38, .85, W.id);
-        c.high -= Math.min(.48, p.rough * 1.17) * edge * hole * Math.min(1, scale);
+        c.high -= Math.min(.48, p.rough * 1.17) * edge * hole * (.68 + .3 * swell) * Math.min(1, scale);
       }
       c.skin = 1.16; c.dark = .27 * sst(5, 0, c.edge); c.pale = .21 * cap;
     }, (c, z) => z >= split ? c.edge - .065 * (z - split) : underside(c, split - z),
@@ -1436,7 +1484,7 @@ const PN = (() => {
     moon: T('Moon croissant', 'Viennoiserie', 'Curled into a full moon: the two tips touch.', { len: 250, width: 54, bend: 0, close: 1, gap: -5, step: 4.2, turns: 4, lam: 2.8, flake: .55, tip: .45, bake: .62 }, ['step', 'turns', 'lam', 'flake', 'tip']),
     palmier: T('Palmier', 'Viennoiserie', 'Two rolls of puff pastry folded into a heart and pinched at the point.', { len: 118, turns: 2, step: 2, lam: 2.4, flake: .76, rough: .36, blister: .3, irr: .73, bake: .69 }, ['turns', 'step', 'lam', 'flake']),
     madeleine: T('Madeleine', 'Viennoiserie', 'A soft, round bosse rises from a tapered shell. Turn it over to see the fan of ribs.', { len: 78, width: 50, cuts: 9, step: 2.8, dome: 1, rough: .25, bake: .5 }, ['cuts', 'step', 'dome']),
-    cannele: T('Cannelé', 'Viennoiserie', 'A fluted Bordeaux cake with a deep caramel crust and a recessed crown.', { len: 55, cuts: 12, flute: 3.6, dimple: .85, irr: .43, rough: .33, blister: .15, bake: .86 }, ['cuts', 'flute', 'dimple']),
+    cannele: T('Cannelé', 'Viennoiserie', 'A fluted Bordeaux cake with a pitted caramel crust and a recessed crown.', { len: 55, simpleMold: false, cuts: 12, flute: 3.6, dimple: .85, irr: .43, rough: .33, blister: .15, bake: .86 }, ['cuts', 'flute', 'dimple']),
     painchoc: T('Pain au chocolat', 'Viennoiserie', 'The rolled layers and two chocolate sticks show at both ends. Each end has its own mold part.', { len: 105, width: 74, step: 3.4, lam: 2.6, flake: .6, bake: .6 }, ['step', 'lam', 'flake']),
     swirl: T('Pain aux raisins', 'Viennoiserie', 'A flat coil with raisins.', { len: 110, width: 30, turns: 3.2, flake: .4, raisin: .5, rough: 0.4, bake: .55 }, ['turns', 'dome', 'flake', 'raisin']),
     kouglof: T('Kouglof', 'Viennoiserie', 'Turned flutes and a chimney in the middle.', { len: 170, cuts: 14, flute: 4.5, twist: 1, rough: .31, blister: .13, wrinkle: .065, bake: .66 }, ['cuts', 'flute', 'twist']),
@@ -1612,6 +1660,8 @@ const PN = (() => {
     if (!M.toast && (p.cut === 'half' || p.cut === 'slice')) { const c = lerp(ext[0], ext[1], p.cutPos); if (p.cut === 'half') { const i = caps.findIndex(q => q.s === 1); if (i >= 0) caps.splice(i, 1); caps.push({ d: c, s: 1, kind: M.crumb }); } else { caps.length = 0; caps.push({ d: c - p.sliceT / 2, s: -1, kind: M.crumb }, { d: c + p.sliceT / 2, s: 1, kind: M.crumb }); } }
     for (const c of caps) if (c.s > 0) x1 = Math.min(x1, c.d + 2 * h); else x0 = Math.max(x0, c.d - 2 * h);
     x0 -= pad; y0 -= pad; x1 += pad; y1 += pad; const z0 = -Lsp - pad, z1 = M.top + pad;
+    // A tube on a three-way joint must share the joint's centre.
+    if (M.radial && p.pour) x0 = y0 = Math.floor(x0 / h) * h;
     const nx = Math.ceil((x1 - x0) / h) + 1, ny = Math.ceil((y1 - y0) / h) + 1, nz = Math.ceil((z1 - z0) / h) + 1, N = nx * ny * nz; if (N > 3.2e8) throw new Error('This size needs a coarser mesh.');
     const F = new Float32Array(N), K0 = Math.max(0, Math.floor((-4 - z0) / h));
     // 1. sample. At a distance only every fourth point is computed
@@ -1626,8 +1676,8 @@ const PN = (() => {
     }
     // Filter sub-grid flakes before they can turn into thin vertical fins in
     // the draft pass. Three separable taps, at most 0.28 mm standard deviation.
-    if (M.rolled) {
-      const weight = Math.min(.18, .5 * (.28 / h) ** 2);
+    if (M.rolled || M.radial) {
+      const weight = Math.min(.18, .5 * ((M.radial ? .18 : .28) / h) ** 2);
       for (const [stride, length] of [[ny * nz, nx], [nz, ny], [1, nz]]) {
         const span = length * stride;
         for (let base = 0; base < N; base += span) for (let q = base; q < base + stride; q++) {
@@ -1639,6 +1689,12 @@ const PN = (() => {
           }
         }
       }
+    }
+    // Keep the pan's level base exactly on the sampled plane. Tiny
+    // round-off at zero otherwise alternates cells on opposite sides.
+    if (M.radial && !p.pour) {
+      const k = Math.round(-z0 / h);
+      for (let q = k; q < N; q += nz) F[q] = Math.min(0, F[q]);
     }
     // 2. parting surface: level of the widest line, carried smoothly over the whole field
     const g = Math.max(2, Math.round(3 / h)), px = Math.ceil(nx / g) + 2, py = Math.ceil(ny / g) + 2; let Q = new Float64Array(px * py), Wt = new Float64Array(px * py);
@@ -1672,7 +1728,11 @@ const PN = (() => {
         }
         return true;
       }
-      for (let i = r; i < nx - r; i += 2) for (let j = r; j < ny - r; j += 2) { const x = x0 + i * h, y = y0 + j * h, kk = Math.round((3 - z0) / h); let m = 9; for (const [e, f] of [[0, 0], [r, 0], [-r, 0], [0, r], [0, -r]]) m = Math.min(m, F[((i + e) * ny + j + f) * nz + kk]); let ins = 9; for (const c of caps) ins = Math.min(ins, (c.d - x) * c.s - Rsp - 3); let col = 0; const o = (i * ny + j) * nz; for (let k = kk; k < nz; k += 3) if (F[o + k] > 0) col += 3 * h; const s = Math.min(col, 40) * .8 + Math.min(m, 3) * 6 + Math.min(0, ins) * 9 - 26 * Math.hypot(x - cx, y - cy) / sz; if (s > bs) {
+      if (M.radial) {
+        const i = Math.round(-x0 / h), j = Math.round(-y0 / h);
+        const fits = Math.min(i, nx-1-i, j, ny-1-j) >= r && seated(i, j);
+        sp = { x:0, y:0, m:fits ? 1 : 0 };
+      } else for (let i = r; i < nx - r; i += 2) for (let j = r; j < ny - r; j += 2) { const x = x0 + i * h, y = y0 + j * h, kk = Math.round((3 - z0) / h); let m = 9; for (const [e, f] of [[0, 0], [r, 0], [-r, 0], [0, r], [0, -r]]) m = Math.min(m, F[((i + e) * ny + j + f) * nz + kk]); let ins = 9; for (const c of caps) ins = Math.min(ins, (c.d - x) * c.s - Rsp - 3); let col = 0; const o = (i * ny + j) * nz; for (let k = kk; k < nz; k += 3) if (F[o + k] > 0) col += 3 * h; const s = Math.min(col, 40) * .8 + Math.min(m, 3) * 6 + Math.min(0, ins) * 9 - 26 * Math.hypot(x - cx, y - cy) / sz; if (s > bs) {
           const supported = m > 0 && seated(i, j);
           const score = supported ? s : s - 1000;
           if (score > bs) { bs = score; sp = { x, y, m: supported ? m : 0 }; }
@@ -1688,10 +1748,22 @@ const PN = (() => {
     const slopes = M.smoothMie ? Float64Array.from({ length: nz }, (_, k) =>
       Math.abs(M.recede(z0 + (k + 1) * h) - M.recede(z0 + k * h))) : null;
     const partIndex = (i, j) => clamp(Math.round((part(x0 + i * h, y0 + j * h) - z0) / h), 1, nz - 2);
+    const radial = M.radial;
+    const crownK = radial && clamp(Math.round((radial.crown - z0) / h), 1, nz - 2);
     function shut() {
       for (let i = 0; i < nx; i++) for (let j = 0; j < ny; j++) {
         const o = (i * ny + j) * nz, kp = partIndex(i, j);
-        for (let k = nz - 2; k >= kp; k--) F[o + k] = Math.max(F[o + k], F[o + k + 1] + (slopes ? slopes[k] : G));
+        // With side pieces only the crown lifts vertically. Preserve the
+        // relief below it instead of filling every pore back to the foot.
+        for (let k = nz - 2; k >= (crownK || kp); k--) F[o + k] = Math.max(F[o + k], F[o + k + 1] + (slopes ? slopes[k] : G));
+        if (radial) {
+          // Feather the crown's draft into the last few mm of the wall.
+          const run = Math.max(3, Math.round(Math.min(5, radial.crown * .15) / h));
+          for (let k = crownK - 1; k > Math.max(kp, crownK - run); k--) {
+            const next = F[o+k+1] + G;
+            if (next > F[o+k]) F[o+k] = lerp(F[o+k], next, sst(run, 1.5, crownK-k));
+          }
+        }
         for (let k = 1; k <= kp; k++) F[o + k] = Math.max(F[o + k], F[o + k - 1] + (z0 + k * h < 0 ? tubeSlope * h : slopes ? slopes[k - 1] : G));
       }
     }
@@ -1703,7 +1775,7 @@ const PN = (() => {
         for (const [g, up] of [[ny, 1], [1, 1], [ny, 0], [1, 0]]) { T.set(A); if (up) { for (let q = g; q < nx * ny - g; q++) { let v = A[q]; if (v < 3 * h && v > -4 * h) { if (A[q - g] > v) v = A[q - g]; if (A[q + g] > v) v = A[q + g]; T[q] = v; } } } else for (let q = g; q < nx * ny - g; q++) { let v = A[q]; if (v < 4 * h && v > -4 * h) { if (A[q - g] < v) v = A[q - g]; if (A[q + g] < v) v = A[q + g]; T[q] = v; } } A.set(T); }
 for (let e = 0; e < 4; e++) { T.set(A); let hit = 0; for (let q = ny + 1; q < nx * ny - ny - 1; q++) { const v = A[q], o = F[q * nz + k]; if (v > o + .02 * h && v < 4 * h && v > -4 * h) { hit = 1; T[q] = Math.max(o, (4 * v + 2 * (A[q - 1] + A[q + 1] + A[q - ny] + A[q + ny]) + A[q - ny - 1] + A[q - ny + 1] + A[q + ny - 1] + A[q + ny + 1]) / 16); } } A.set(T); if (!hit) break; } // without this, slanting lines come out as little stairs
         for (let q = 0; q < nx * ny; q++) { const o = q * nz + k; if (T[q] > F[o]) F[o] = T[q]; } } shut(); }
-    if (!M.smoothMie || M.mieGrain) {
+    if (!radial && (!M.smoothMie || M.mieGrain)) {
       // Each direction of pull can leave a different peak at the split. Ease only
       // that excess into the narrower side. The added amount decreases outwards,
       // preserving the minimum draft and leaving the widest outline unchanged.
@@ -1758,15 +1830,28 @@ for (let e = 0; e < 4; e++) { T.set(A); let hit = 0; for (let q = ny + 1; q < nx
       for (let q = 0; q < nx * ny; q++) for (let k = 0; k < nz; k++) { const e = zs - (z0 + k * h), r = rel[q], v = r > 0 ? (e - r) / 1.35 : e; F[q * nz + k] = smin(F[q * nz + k], v, 1.1); }
       M.split = { z: zs, rel };
     }
-    const E = { F, nx, ny, nz, h, x0, y0, z0, part, caps, S, sp, Rsp, Lsp, p };
+    const E = { F, nx, ny, nz, h, x0, y0, z0, part, caps, S, sp, Rsp, Lsp, p, radial };
     joinDiagonals(E, flat || caps.length ? null : shut);
-    const m = nets(E); let an = analyse(E, m); for (let n = 0; n < 30 && an.catches; n++) { mend(E, m, an, n); an = analyse(E, m); } if (an.catches && !opt.close && !M.close) return build(p, hf, { ...opt, close: 1 }); let col = null;
+    const m = nets(E); let an = analyse(E, m);
+    // Only mend tiny net artefacts for a radial split. A real lock needs
+    // a different mold plan. Keep the detailed master available.
+    for (let n = 0; n < (radial ? 4 : 30) && an.catches && (!radial || an.catchArea <= 2); n++) { mend(E, m, an, n); an = analyse(E, m); }
+    if (!radial && an.catches && !opt.close && !M.close) return build(p, hf, { ...opt, close: 1 }); let col = null;
     if (opt.colour) col = colours(p, M, E, m);
     if (opt.check) m.open = meshFaults(m); let zt = -1e9, bx = [1e9, 1e9, -1e9, -1e9]; for (let v = 0; v < m.pos.length; v += 3) { zt = Math.max(zt, m.pos[v + 2]); bx = [Math.min(bx[0], m.pos[v]), Math.min(bx[1], m.pos[v + 1]), Math.max(bx[2], m.pos[v]), Math.max(bx[3], m.pos[v + 1])]; }
     const lines = opt.lines ? partLine(E, m, an) : null;
+    // A sampled tangent can sit a fraction of one cell above the plane.
+    // Translate the entire master and its tooling together, never clip a rib.
+    if (p.bread === 'madeleine' && !sp) {
+      let low = Infinity;
+      for (let i = 2; i < m.pos.length; i += 3) low = Math.min(low, m.pos[i]);
+      for (const xyz of lines ? [m.pos, lines] : [m.pos])
+        for (let i = 2; i < xyz.length; i += 3) xyz[i] -= low;
+      E.offsetZ = low; zt -= low;
+    }
     for (let v = 0; v < m.pos.length; v++) m.pos[v] *= S; if (lines) for (let v = 0; v < lines.length; v++) lines[v] *= S;
     an.area *= S * S; an.catchArea *= S * S;
-    const out = { pos: m.pos, idx: m.idx, nor: m.nor, cls: an.cls, col, lines, info: { toast: !!M.toast, shadeCrumb: !!(M.toast || M.cutCrumb), size: [(bx[2] - bx[0]) * S, (bx[3] - bx[1]) * S, zt * S], parts: 2 + caps.length, caps: caps.map(c => ({ d: c.d * S, s: c.s, kind: c.kind })), catches: an.catches, catchArea: an.catchArea, open: m.open, tris: m.idx.length / 3, spare: sp && { x: sp.x * S, y: sp.y * S, d: Rsp * 2 * S, tip: (Rsp - Lsp * tubeSlope) * 2 * S, limited: tubeSlope < tan, ok: sp.m > 0 && Rsp - Lsp * tubeSlope >= 1.5 * h }, mean: mean * S } };
+    const out = { pos: m.pos, idx: m.idx, nor: m.nor, cls: an.cls, col, lines, info: { toast: !!M.toast, shadeCrumb: !!(M.toast || M.cutCrumb), size: [(bx[2] - bx[0]) * S, (bx[3] - bx[1]) * S, zt * S], parts: radial ? 4 : 2 + caps.length, radial: !!radial, sideDirs: radial?.dirs, caps: caps.map(c => ({ d: c.d * S, s: c.s, kind: c.kind })), catches: an.catches, catchArea: an.catchArea, open: m.open, tris: m.idx.length / 3, spare: sp && { x: sp.x * S, y: sp.y * S, d: Rsp * 2 * S, tip: (Rsp - Lsp * tubeSlope) * 2 * S, limited: tubeSlope < tan, ok: sp.m > 0 && Rsp - Lsp * tubeSlope >= 1.5 * h }, mean: mean * S } };
     if (opt.keep) out.E = E; return out;
   }
   // A diagonal pair of inside samples on a grid face would give one edge four
@@ -1851,10 +1936,10 @@ for (let e = 0; e < 4; e++) { T.set(A); let hit = 0; for (let q = ny + 1; q < nx
     for (const v of front) near.add(v); for (let r = 0; r < 2; r++) { const add = []; for (let t = 0; t < idx.length; t += 3) if (near.has(idx[t]) || near.has(idx[t + 1]) || near.has(idx[t + 2])) add.push(idx[t], idx[t + 1], idx[t + 2]); for (const v of add) near.add(v); }
     const T = []; for (let t = 0; t < idx.length; t += 3) if (near.has(idx[t]) && near.has(idx[t + 1]) && near.has(idx[t + 2])) T.push(t / 3);
     // folded over in a sharp crease: even out
-    { const fold = new Set(); for (const t of hot) { const d = an.cls[t] % 100, q = [3 * idx[3 * t], 3 * idx[3 * t + 1], 3 * idx[3 * t + 2]], n = d < 2 ? m.nor[q[0] + 2] * (d ? -1 : 1) : m.nor[q[0]] * E.caps[d - 2].s; if (n > .15 || it0 > 1) for (const v of q) fold.add(v / 3); }
+    { const fold = new Set(); for (const t of hot) { const d = an.cls[t] % 100, q = [3 * idx[3 * t], 3 * idx[3 * t + 1], 3 * idx[3 * t + 2]], n = E.radial && d ? m.nor[q[0]] * E.radial.dirs[d-1][0] + m.nor[q[0]+1] * E.radial.dirs[d-1][1] : d < 2 ? m.nor[q[0] + 2] * (d ? -1 : 1) : m.nor[q[0]] * E.caps[d - 2].s; if (n > .15 || it0 > 1) for (const v of q) fold.add(v / 3); }
       if (it0 > 3) { const add = []; for (const t of T) if (fold.has(idx[3 * t]) || fold.has(idx[3 * t + 1]) || fold.has(idx[3 * t + 2])) add.push(idx[3 * t], idx[3 * t + 1], idx[3 * t + 2]); for (const v of add) fold.add(v); }
       if (fold.size) { const A = new Map(); for (const v of fold) A.set(v, [0, 0, 0, 0]); for (const t of T) for (let e = 0; e < 3; e++) { const s = A.get(idx[3 * t + e]); if (s) for (let f = 1; f < 3; f++) { const b = 3 * idx[3 * t + (e + f) % 3]; s[0] += pos[b]; s[1] += pos[b + 1]; s[2] += pos[b + 2]; s[3]++; } } for (const [v, s] of A) if (s[3]) for (let d = 0; d < 3; d++) pos[3 * v + d] = lerp(pos[3 * v + d], s[d] / s[3], .7); } }
-    const D = [[0, 0, 1], [0, 0, -1], ...E.caps.map(c => [c.s, 0, 0])], mv = new Map();
+    const D = E.radial ? [[0, 0, 1], ...E.radial.dirs] : [[0, 0, 1], [0, 0, -1], ...E.caps.map(c => [c.s, 0, 0])], mv = new Map();
     for (let it = 0; it < 60; it++) {
       mv.clear(); for (const t of T) {
         const d = D[an.cls[t] % 100], q = [3 * idx[3 * t], 3 * idx[3 * t + 1], 3 * idx[3 * t + 2]], [a, b, c] = q, ux = pos[b] - pos[a], uy = pos[b + 1] - pos[a + 1], uz = pos[b + 2] - pos[a + 2], vx = pos[c] - pos[a], vy = pos[c + 1] - pos[a + 1], vz = pos[c + 2] - pos[a + 2]; let X = uy * vz - uz * vy, Y = uz * vx - ux * vz, Z = ux * vy - uy * vx; const l = Math.hypot(X, Y, Z); if (l < 1e-9) continue; X /= l; Y /= l; Z /= l;
@@ -1866,12 +1951,24 @@ for (let e = 0; e < 4; e++) { T.set(A); let hit = 0; for (let q = ny + 1; q < nx
     }
   }
   // which mold part each triangle belongs to (0 top, 1 bottom, 2.. cut faces) and whether it would catch
+  function sector(dirs, x, y) {
+    const a = dirs[0][0]*x + dirs[0][1]*y, b = dirs[1][0]*x + dirs[1][1]*y;
+    const c = dirs[2][0]*x + dirs[2][1]*y;
+    return a >= b && a >= c ? 0 : b >= c ? 1 : 2;
+  }
   function analyse(E, m) {
     const { pos, idx } = m, nt = idx.length / 3, cls = new Uint8Array(nt), caps = E.caps, { ny, nz, h, y0, z0 } = E; let catches = 0, catchArea = 0, area = 0;
     for (let t = 0; t < nt; t++) {
       const a = 3 * idx[3 * t], b = 3 * idx[3 * t + 1], c = 3 * idx[3 * t + 2], ux = pos[b] - pos[a], uy = pos[b + 1] - pos[a + 1], uz = pos[b + 2] - pos[a + 2], vx = pos[c] - pos[a], vy = pos[c + 1] - pos[a + 1], vz = pos[c + 2] - pos[a + 2]; const X = uy * vz - uz * vy, Y = uz * vx - ux * vz, Z = ux * vy - uy * vx, l = Math.hypot(X, Y, Z) || 1e-12; area += l / 2; const x = (pos[a] + pos[b] + pos[c]) / 3, y = (pos[a + 1] + pos[b + 1] + pos[c + 1]) / 3, z = (pos[a + 2] + pos[b + 2] + pos[c + 2]) / 3;
       const zp = z - E.part(x, y); let pt = Math.abs(zp) < .55 * h ? (Z < 0 ? 1 : 0) : zp > 0 ? 0 : 1, dot = (pt ? -Z : Z) / l;
       for (let q = 0; q < caps.length; q++) { const C = caps[q], jr = clamp(Math.round((y - y0) / h), 1, ny - 2) * nz + clamp(Math.round((z - z0) / h), 1, nz - 2), r = Math.max(C.rel[jr], C.rel[jr - 1], C.rel[jr + 1], C.rel[jr - nz], C.rel[jr + nz]), dc = X * C.s / l, e = (C.d - x) * C.s; if (e < Math.max(r, 0) + 1.3 * h + (r > .05 ? 3.5 : .6) && (dc > dot || (r > .05 && dc > -.2))) { pt = 2 + q; dot = dc; } }
+      if (E.radial) {
+        if (z >= E.radial.crown) { pt = 0; dot = Z / l; }
+        else {
+          const i = sector(E.radial.dirs, x, y), d = E.radial.dirs[i];
+          pt = i + 1; dot = (X*d[0] + Y*d[1]) / l;
+        }
+      }
       cls[t] = pt; if (dot < -.035 && l / 2 > 1e-5) { catches++; catchArea += l / 2; cls[t] = 100 + pt; }
     }
     return { cls, catches, catchArea, area };
@@ -1918,7 +2015,7 @@ for (let e = 0; e < 4; e++) { T.set(A); let hit = 0; for (let q = ny + 1; q < nx
     }
     return count === n ? 0 : 1;
   }
-  function partLine(E, m, an) { const { pos, idx } = m, map = new Map(), out = []; for (let t = 0; t < idx.length / 3; t++) for (let e = 0; e < 3; e++) { const a = idx[3 * t + e], b = idx[3 * t + (e + 1) % 3], k = a < b ? a * 4294967296 + b : b * 4294967296 + a, v = pos[3 * a + 2]; const c = an.cls[t] % 100, o = map.get(k); if (o === undefined) { if (nearPart(E, pos, a) || E.caps.length) map.set(k, c); } else { if (o !== c) out.push(pos[3 * a], pos[3 * a + 1], pos[3 * a + 2], pos[3 * b], pos[3 * b + 1], pos[3 * b + 2]); map.delete(k); } } return new Float32Array(out); }
+  function partLine(E, m, an) { const { pos, idx } = m, map = new Map(), out = []; for (let t = 0; t < idx.length / 3; t++) for (let e = 0; e < 3; e++) { const a = idx[3 * t + e], b = idx[3 * t + (e + 1) % 3], k = a < b ? a * 4294967296 + b : b * 4294967296 + a, v = pos[3 * a + 2]; const c = an.cls[t] % 100, o = map.get(k); if (o === undefined) { if (E.radial || nearPart(E, pos, a) || E.caps.length) map.set(k, c); } else { if (o !== c) out.push(pos[3 * a], pos[3 * a + 1], pos[3 * a + 2], pos[3 * b], pos[3 * b + 1], pos[3 * b + 2]); map.delete(k); } } return new Float32Array(out); }
   const nearPart = (E, pos, a) => Math.abs(pos[3 * a + 2] - E.part(pos[3 * a], pos[3 * a + 1])) < 3 * E.h;
   function colours(p, M, E, m) {
     const { pos, nor } = m, n = pos.length / 3, C = new Float32Array(3 * n), H = M.topc - 8, lin = c => Math.pow(c / 255, 2.2), hx = s => [1, 3, 5].map(i => lin(parseInt(s.slice(i, i + 2), 16)));
@@ -2008,12 +2105,62 @@ for (let e = 0; e < 4; e++) { T.set(A); let hit = 0; for (let q = ny + 1; q < nx
     }
     return m;
   }
+  // Cannelé, 3 + 1. Bed the recessed crown separately. The three sectors
+  // meet on the axis all the way down through the base and any centred feed.
+  function radialMolds(E, lo, hi, bb, at, hmF) {
+    const { S, h, x0, y0, z0, radial: { dirs, crown } } = E;
+    const w = E.p.plasterWall / S, extension = Math.min(...hi.slice(0,2), -lo[0], -lo[1]);
+    const keyRadius = Math.min(7 / S, w * .205), radius = extension - w * .46;
+    // Two locating keys per sector. Offset the first pair to index the cap.
+    const keys = dirs.flatMap(([x,y], i) => [-1,1].map(s => {
+      const a = .39*s + (i === 0 ? .128 : 0);
+      return [radius*(x*Math.cos(a)-y*Math.sin(a)), radius*(x*Math.sin(a)+y*Math.cos(a))];
+    }));
+    const joint = (x,y) => {
+      let z = crown;
+      for (const [a,b] of keys) {
+        const q = ((x-a)**2 + (y-b)**2) / (keyRadius*keyRadius);
+        if (q < 1) z += .66 * keyRadius * (1-q);
+      }
+      return z;
+    };
+    const { axes, hm } = moldGrid(lo, hi, [x0+bb[0]*h, y0+bb[1]*h, z0+bb[2]*h],
+      [x0+bb[3]*h, y0+bb[4]*h, z0+bb[5]*h], hmF ? hmF/S : h, S, 28e6);
+    const [X,Y,Z] = axes, nx = X.length, ny = Y.length, nz = Z.length;
+    const out = [];
+    for (let b = 0; b < 4; b++) {
+      const dir = b ? dirs[b-1] : [0,0,1];
+      const F = new Float32Array(nx*ny*nz).fill(-9);
+      for (let i = 0; i < nx; i++) for (let j = 0; j < ny; j++) {
+        const x = X[i], y = Y[j];
+        let wall = Math.min(x-lo[0], hi[0]-x, y-lo[1], hi[1]-y);
+        if (b) {
+          // The same two bisector planes bound each pair of neighbours.
+          for (const d of dirs) if (d !== dir)
+            wall = Math.min(wall, ((dir[0]-d[0])*x + (dir[1]-d[1])*y) / Math.sqrt(3));
+        }
+        if (wall < -2*hm) continue;
+        const plane = joint(x,y), o = (i*ny+j)*nz;
+        for (let k = 0; k < nz; k++) {
+          const z = Z[k], v = Math.min(wall, z-lo[2], hi[2]-z, b ? plane-z : z-plane);
+          F[o+k] = v > -2*hm ? Math.min(v, -at(x,y,z)) : v;
+        }
+      }
+      const block = { F, nx, ny, nz, h:hm };
+      joinDiagonals(block, null, true);
+      const m = moldMesh(block, axes);
+      for (let v = 0; v < m.pos.length; v++) m.pos[v] *= S;
+      out.push({ ...m, step:hm*S, name:b ? 'side-'+b : 'crown', dir, volume:volume(m) });
+    }
+    return out;
+  }
   function molds(E, hmF) {
     const S = E.S, w = E.p.plasterWall / S, { F, nx, ny, nz, h, x0, y0, z0, caps } = E; let bb = [1e9, 1e9, 1e9, -1e9, -1e9, -1e9];
     for (let i = 0; i < nx; i++) for (let j = 0; j < ny; j++) for (let k = 0, q = (i * ny + j) * nz; k < nz; k++) if (F[q + k] > 0) { bb = [Math.min(bb[0], i), Math.min(bb[1], j), Math.min(bb[2], k), Math.max(bb[3], i), Math.max(bb[4], j), Math.max(bb[5], k)]; }
     const lo = [x0 + bb[0] * h - w, y0 + bb[1] * h - w, E.Lsp ? z0 + bb[2] * h + .6 : -w], hi = [x0 + bb[3] * h + w, y0 + bb[4] * h + w, z0 + bb[5] * h + w];
     if (E.Lsp && -lo[2] < w * .8) lo[2] = -Math.max(E.Lsp - .6 / S, 1);
     const at = (x, y, z) => { const a = (x - x0) / h, b = (y - y0) / h, c = (z - z0) / h; if (a < 0 || b < 0 || c < 0 || a > nx - 1.01 || b > ny - 1.01 || c > nz - 1.01) return -9; const i = Math.floor(a), j = Math.floor(b), k = Math.floor(c), u = a - i, v = b - j, t = c - k, q = (i * ny + j) * nz + k, sx = ny * nz; return lerp(lerp(lerp(F[q], F[q + 1], t), lerp(F[q + nz], F[q + nz + 1], t), v), lerp(lerp(F[q + sx], F[q + sx + 1], t), lerp(F[q + sx + nz], F[q + sx + nz + 1], t), v), u); };
+    if (E.radial) return radialMolds(E, lo, hi, bb, at, hmF);
     const relAt = (c, y, z) => { const j = Math.round((y - y0) / h), k = Math.round((z - z0) / h); return j < 0 || k < 0 || j >= ny || k >= nz ? 0 : c.rel[j * nz + k]; };
     const kr = Math.min(9 / S, w * .32), c0 = caps.find(c => c.s < 0), c1 = caps.find(c => c.s > 0), xa = c0 ? c0.d : lo[0], xb = c1 ? c1.d : hi[0], keys = [[xa + w * .5, lo[1] + w * .45], [xb - w * .5, lo[1] + w * .45], [xa + w * .5, hi[1] - w * .45], [xb - w * .5, hi[1] - w * .45]].filter(q => q[0] > lo[0] && q[0] < hi[0]);
     const cone = (d) => d < kr ? kr * .75 * (1 - Math.pow(d / kr, 1.6)) : 0, P = (x, y) => { let v = E.part(x, y); keys.forEach((q, i) => v += cone(Math.hypot(x - q[0], y - q[1]) * (i === 0 ? 1.25 : 1))); return v; };
@@ -2029,7 +2176,10 @@ for (let e = 0; e < 4; e++) { T.set(A); let hit = 0; for (let q = ny + 1; q < nx
       for (let i = 0; i < N[0]; i++) for (let j = 0; j < N[1]; j++) { const x = axes ? axes[0][i] : O[0] + i * hm, y = axes ? axes[1][j] : O[1] + j * hm, pz = P(x, y); for (let k = 0; k < N[2]; k++) { const z = axes ? axes[2][k] : O[2] + k * hm; let v = Math.min(x - lo[0], hi[0] - x, y - lo[1], hi[1] - y, z - lo[2], hi[2] - z); if (v > -2 * hm) { if (b < 2) { v = Math.min(v, b ? pz - z : z - pz); for (const c of caps) { v = Math.min(v, (face(c, y, z) - x) * c.s); const r = relAt(c, y, z), e = (c.d - x) * c.s; if (r > .02 && e < r + 2) v = Math.min(v, -hm); } } else { const c = caps[b - 2], r = relAt(c, y, z); v = Math.min(v, Math.max((x - face(c, y, z)) * c.s, r > .02 ? r + 1 - (c.d - x) * c.s : -99)); } v = Math.min(v, -at(x, y, z)); } G[(i * N[1] + j) * N[2] + k] = v; } }
       const block = { F: G, nx: N[0], ny: N[1], nz: N[2], h: hm, x0: O[0], y0: O[1], z0: O[2] };
       joinDiagonals(block, null, true);
-      const m = moldMesh(block, axes); for (let v = 0; v < m.pos.length; v++) m.pos[v] *= S; const c = caps[b - 2];
+      const m = moldMesh(block, axes);
+      if (E.offsetZ) for (let i = 2; i < m.pos.length; i += 3) m.pos[i] -= E.offsetZ;
+      for (let v = 0; v < m.pos.length; v++) m.pos[v] *= S;
+      const c = caps[b - 2];
       out.push({ step: hm * S, name: b === 0 ? 'top' : b === 1 ? 'bottom' : c.kind === 'roll' ? (c.s < 0 ? 'left-end' : 'right-end') : c.s < 0 ? 'cut-face-left' : 'cut-face', dir: b === 0 ? [0, 0, 1] : b === 1 ? [0, 0, -1] : [c.s, 0, 0], pos: m.pos, idx: m.idx, nor: m.nor, volume: volume(m) });
     }
     return out;
@@ -2050,6 +2200,8 @@ onmessage = e => {
       throw Error('The full pouring tube does not fit. Reduce its diameter, choose a finer mesh or switch it off.');
     if (type === 'export' && B.info.open)
       throw Error('The master has a damaged or disconnected surface. Try a different mesh resolution or cut position.');
+    if (type === 'export' && B.E && B.info.radial && B.info.catches)
+      throw Error('The 3 + 1 mold would catch. Uncheck plaster parts to save the detailed master for custom parting, or reduce flute depth.');
     if (B.E) { B.blocks = PN.molds(B.E, opt.hm); delete B.E; if (type !== 'export') for (const b of B.blocks) tr.push(b.pos.buffer, b.idx.buffer, b.nor.buffer); }
     if (type === 'export' && B.blocks) {
       for (const part of B.blocks) if (PN.meshFaults(part))
@@ -2192,6 +2344,9 @@ segs('#mieSkin', () => P.mieTexture ? 'texture' : P.mieFine ? 'fine' : 'smooth',
   push(); sync(); change();
 });
 segs('#finish', () => P.finish, v => { P.finish = v; push(); look(); if (view !== 'clay') setView('clay'); });
+segs('#canSplit', () => P.simpleMold ? 'simple' : 'radial', v => {
+  P.simpleMold = v === 'simple'; push(); sync(); change();
+});
 segs('#parting', () => P.parting, v => { P.parting = v; push(); change(); });
 segs('#pour', () => P.pour ? 'yes' : 'no', v => { P.pour = v === 'yes'; push(); sync(); change(); });
 segs('#exRes', () => P.exRes, v => { P.exRes = v; push(); sync(); });
@@ -2216,26 +2371,33 @@ function sync() {
   const row = (g, k) => $(`#sl-${g} [data-k=${k}]`); row('size', 'width').hidden = !PN.HASW.has(P.bread) && P.bread !== 'swirl' || P.bread === 'swirl'; row('size', 'len').querySelector('label').textContent = PN.HASW.has(P.bread) ? 'Length' : 'Across';
   const mie = P.bread === 'mie', toast = mie && P.cut === 'slice';
   $('#mieCut').hidden = !mie;
+  const can = P.bread === 'cannele', wholeCan = can && P.cut === 'whole';
+  $('#canMold').hidden = !can;
+  $('#canSplit').hidden = !wholeCan;
+  $('#partingOptions').hidden = can;
+  $('#canNote').textContent = !wholeCan ? 'Cut pieces use vertical halves and a separate block for each exposed face.'
+    : P.simpleMold ? 'Vertical release softens the texture between flutes.'
+    : 'Lift the crown, then slide the three sides out. Twelve flutes put the joints on three crests. Check the fit with a test mold.';
   $('#mieSkin').hidden = !mie;
   const smoothMie = mie && !P.mieTexture;
   row('crust', 'mieGrain').hidden = !smoothMie || !P.mieFine;
   for (const k of ['rough', 'blister', 'crackle', 'crack', 'wrinkle']) row('crust', k).hidden = smoothMie;
   $('#seedsTitle').hidden = $('#seedKind').hidden = $('#sl-seed').hidden = smoothMie;
   row('size', 'irr').querySelector('label').textContent = mie ? 'Shape variation' : 'Crooked';
-  row('mold', 'draft').querySelector('label').textContent = smoothMie ? 'Side draft' : 'Min. draft';
+  row('mold', 'draft').querySelector('label').textContent = wholeCan && !P.simpleMold ? 'Crown draft' : smoothMie ? 'Side draft' : 'Min. draft';
   $('#toastNote').hidden = !toast;
   row('size', 'width').querySelector('label').textContent = mie ? 'Square side' : 'Width';
   row('size', 'len').hidden = toast;
   row('size', 'plump').hidden = mie;
   row('shape', 'toast').hidden = !toast;
-  $('#sl-spare').hidden = !P.pour; $('#pourNote').textContent = P.pour ? 'Under the bread, in the bottom mold part. Turn the mold over to pour.' : 'The bread is complete, also underneath. The mold is closed: cut a pour hole where it suits you.';
+  $('#sl-spare').hidden = !P.pour; $('#pourNote').textContent = P.pour ? (wholeCan && !P.simpleMold ? 'Centred under the cake where the three sides meet. Invert to pour.' : 'Under the bread, in the bottom mold part. Turn the mold over to pour.') : 'The bread is complete, also underneath. The mold is closed: cut a pour hole where it suits you.';
   $('#scoreBox').hidden = !sc; $('#sl-score').hidden = P.scoring === 'none'; row('score', 'cuts').hidden = P.scoring === 'cross' && ['boule', 'panettone'].includes(P.bread) || P.scoring === 'square' && P.bread === 'boule' || P.scoring === 'classic' && P.bread === 'boule' || ['tin', 'panettone'].includes(P.bread); $('#scoring').hidden = ['tin', 'panettone'].includes(P.bread);
   row('seed', 'seedAmt').hidden = P.seedKind === 'none'; row('crust', 'rings').hidden = !['boule', 'batard', 'baguette', 'tradition', 'rye'].includes(P.bread);
   row('cut', 'sliceT').hidden = P.cut !== 'slice'; row('cut', 'cutPos').hidden = P.cut === 'whole' || toast; row('cut', 'crumbDepth').hidden = P.cut === 'whole' && P.bread !== 'painchoc'; $('#cut [data-v=split]').hidden = !PN.SPLIT.has(P.bread);
   $('#cutNote').textContent = toast ? 'Square toast lies flat. Each face has its own crumb and lifts straight out of the mold.' : { whole: 'The whole bread.', half: 'Cut across, one half kept. The cut face gets its own mold part.', slice: 'One slice with crust all around. Both faces get their own mold part.', split: 'Opened like a sandwich: the lower half, crumb facing up. Two mold parts are enough.' }[P.cut];
   $('#exResNote').textContent = { '0.6': 'About 0.6 mm triangles, small files.', '0.4': 'About 0.4 mm. Keeps the layers and blisters crisp.', '0.3': 'About 0.3 mm, for small breads. Files can pass 200 MB and take a few minutes.' }[P.exRes];
   $('#name').value = P.name; $('#seed').value = P.seed; $('#sizeNote').textContent = P.scale === 1 && (toast ? P.width === D.width && P.sliceT === D.sliceT : P.len === D.len) ? 'life size, after firing' : 'after firing';
-  for (const s of ['#scoring', '#seedKind', '#crumb', '#clays', '#cut', '#mieCut', '#mieSkin', '#finish', '#parting', '#pour', '#exRes', '#tool']) $(s).sync(); $$('#picker button').forEach(b => b.setAttribute('aria-pressed', b.dataset.b === P.bread));
+  for (const s of ['#scoring', '#seedKind', '#crumb', '#clays', '#cut', '#mieCut', '#mieSkin', '#finish', '#canSplit', '#parting', '#pour', '#exRes', '#tool']) $(s).sync(); $$('#picker button').forEach(b => b.setAttribute('aria-pressed', b.dataset.b === P.bread));
   const n = P.marks.length; $('#markCount').textContent = n ? `${n} mark${n > 1 ? 's' : ''} by hand. They belong to this bread: choosing another one starts clean.` : 'No hand work yet.'; $('#markUndo').disabled = $('#markClear').disabled = !n; look();
 }
 
@@ -2320,12 +2482,15 @@ function frame(c, z, s, side) { // fits the piece in the stage; a cut bread show
   controls.target.copy(t); camera.position.set(t.x + D * Math.sin(az) * Math.cos(el), t.y - D * Math.cos(az) * Math.cos(el), t.z + D * Math.sin(el)); controls.update();
 }
 function info() {
-  const I = state.info, k = 100 / (100 - P.shrink), f = a => a.map(v => Math.round(v)).join(' × '), bad = I.catchArea > 2;
-  $('#dims').innerHTML = `<b>${f(I.size)} mm</b> fired<br>print ${f(I.size.map(v => v * k))} mm<br>${I.parts} plaster parts · ${bad ? Math.ceil(I.catchArea) + ' mm² would catch' : 'no undercuts'}`;
+  const I = state.info, k = 100 / (100 - P.shrink), f = a => a.map(v => Math.round(v)).join(' × '), bad = I.radial ? I.catches > 0 : I.catchArea > 2;
+  $('#dims').innerHTML = `<b>${f(I.size)} mm</b> fired<br>print ${f(I.size.map(v => v * k))} mm<br>${I.parts} plaster parts · ${bad ? Math.ceil(I.catchArea) + ' mm² would catch' : I.radial ? '3 + 1 · check fit' : 'no undercuts'}`;
   $('#moldMsg').innerHTML = `<div class="${bad ? 'warn' : 'ok'}">${I.parts} parts: top, bottom${I.caps.length ? ' and ' + I.caps.length + ' for the ' + (I.caps[0].kind === 'roll' && I.caps.length === 2 && P.cut === 'whole' ? 'two ends' : I.caps.length > 1 ? 'end faces' : 'cut face') : ''}. ${bad ? Math.ceil(I.catchArea) + ' mm² would still catch: change the last setting a little.' : 'Every part pulls straight off, with at least ' + P.draft + '° draft on the outside.'}</div>`;
+  if (I.radial) $('#moldMsg').innerHTML = bad
+    ? '<div class="warn">Side or crown catches detected. Export the master for custom parting or adjust the flutes before exporting blocks.</div>'
+    : '<div class="ok">Three sides and a keyed crown. No catches detected in the four pull directions.</div>';
   if (I.spare?.limited) $('#moldMsg').innerHTML += `<p class="note">Reduced the tube taper to keep its tip open at Ø${I.spare.tip.toFixed(1)} mm fired. Check drainage.</p>`;
   if (I.spare && !I.spare.ok) $('#moldMsg').innerHTML += '<div class="warn">Check tube fit and mesh resolution before export.</div>';
-  const L = $('#legend'); L.hidden = view !== 'parts' && view !== 'mold'; if (!L.hidden) { const cs = view === 'mold' ? ['#e9e4d9', '#b9c4d2', '#b5cfae', '#d9bf9a'] : PART.map(c => `rgb(${c.map(v => Math.round(255 * Math.pow(v, 1 / 2.2)))})`); L.innerHTML = ['Top', 'Bottom', 'Cut face', 'Second face'].slice(0, I.parts).map((n, i) => `<i style="background:${cs[i]}"></i>${n}`).join('') + (view === 'parts' ? '<i style="background:#d23c22"></i>Parting line' : ''); }
+  const L = $('#legend'); L.hidden = view !== 'parts' && view !== 'mold'; if (!L.hidden) { const cs = view === 'mold' ? ['#e9e4d9', '#b9c4d2', '#b5cfae', '#d9bf9a'] : PART.map(c => `rgb(${c.map(v => Math.round(255 * Math.pow(v, 1 / 2.2)))})`); L.innerHTML = (I.radial ? ['Crown', 'Side 1', 'Side 2', 'Side 3'] : ['Top', 'Bottom', 'Cut face', 'Second face']).slice(0, I.parts).map((n, i) => `<i style="background:${cs[i]}"></i>${n}`).join('') + (view === 'parts' ? '<i style="background:#d23c22"></i>Parting line' : ''); }
   if (moldState) { const v = moldState.blocks.reduce((a, b) => a + b.volume, 0) * k ** 3 / 1e6, pl = v / .62 * 0.86; $('#plaster').innerHTML = `<span>Plaster powder for ${I.parts} parts</span><span>≈ ${(v * .95 * 1.1).toFixed(1)} kg</span><span>Water at 70%</span><span>≈ ${(v * .95 * 1.1 * .7).toFixed(1)} L</span>`; } else $('#plaster').innerHTML = '<span>Open the Mold view to estimate the plaster</span><span></span>';
   PCOST.update();
 }
@@ -2396,15 +2561,27 @@ $('#export').onclick = async () => {
     const p = JSON.parse(JSON.stringify(P)), s = state.info.size, k = 100 / (100 - p.shrink), vol = (s[0] + 6) * (s[1] + 6) * (s[2] + (p.pour ? p.spareLen : 0) + 8), hmin = Math.cbrt(vol / 8e7), h = Math.max(+p.exRes, hmin), base = (p.name || 'bread').replace(/[^\p{L}\w\- ]+/gu, '').trim().replace(/\s+/g, '-').toLowerCase() || 'bread', files = {};
     if (!side) side = spawn(); const B = await job(side, 'export', p, h, { molds: $('#exMold').checked }), I = B.info;
     if (I.spare && !I.spare.ok) throw Error('Tube does not fit at this resolution. Choose a finer mesh, adjust the diameter or turn it off.');
-    if (I.catchArea > 2) throw new Error(`${Math.ceil(I.catchArea)} mm² of this bread would still catch in the mold, so nothing was saved. Change the last setting a little, or take back the last mark.`);
+    if (!I.radial && I.catchArea > 2) throw new Error(`${Math.ceil(I.catchArea)} mm² of this bread would still catch in the mold, so nothing was saved. Change the last setting a little, or take back the last mark.`);
     files[`print/${base}.stl`] = B.stl; const pl = B.blocks || []; for (const b of pl) files[`mold/${base}-mold-${b.name}.stl`] = b.stl;
     if ($('#exJson').checked) files[`${base}-settings.json`] = fflate.strToU8(JSON.stringify({ panis: 1, params: p, tube_fired_mm: I.spare }, null, 2));
     if ($('#exPics').checked) { say('note', 'Taking pictures…'); const sd = sided(p); files[`${base}-porcelain.png`] = await png(snap(B, 1800, 1300, { side: sd })); files[`${base}-as-bread.png`] = await png(snap(B, 1800, 1300, { side: sd, bread: 1 }));
-      const cv = document.createElement('canvas'); cv.width = 2100; cv.height = 860; const c = cv.getContext('2d'); c.fillStyle = '#fff'; c.fillRect(0, 0, 2100, 860); c.fillStyle = '#1f1d1a'; c.font = '600 30px Figtree, sans-serif'; c.fillText(`${p.name}: ${I.parts} mold parts, parting lines in red`, 30, 48); c.font = '20px Figtree, sans-serif'; c.fillStyle = '#6c675f'; c.fillText('Sand: top part. Blue: bottom part. Green and ochre: cut faces.', 30, 80);
+      const cv = document.createElement('canvas'); cv.width = 2100; cv.height = 860; const c = cv.getContext('2d'); c.fillStyle = '#fff'; c.fillRect(0, 0, 2100, 860); c.fillStyle = '#1f1d1a'; c.font = '600 30px Figtree, sans-serif'; c.fillText(`${p.name}: ${I.parts} mold parts, parting lines in red`, 30, 48); c.font = '20px Figtree, sans-serif'; c.fillStyle = '#6c675f'; c.fillText(I.radial ? (I.catches ? 'Custom splits required. The proposed layout has catches.' : 'Sand = crown. Blue, green and ochre = three lateral pieces. Lift the crown first.') : 'Sand: top part. Blue: bottom part. Green and ochre: cut faces.', 30, 80);
       const V = [[0, .02, 'Side'], [sd ? 1.57 : -.5, sd ? .02 : .8, sd ? 'Cut face' : 'From above'], [0, -1.56, I.spare ? 'From below, onto the pour spare' : 'From below']]; V.forEach(([az, el, t], i) => { c.drawImage(snap(B, 700, 700, { parts: 1, bg: 0xffffff, az, el, exp: .95 }), i * 700, 110); c.fillStyle = '#1f1d1a'; c.fillText(t, i * 700 + 30, 840); }); files[`${base}-mold-lines.png`] = await png(cv); }
-    files['README.txt'] = fflate.strToU8(`Panis Studio: ${p.name}\n\nFired size ${s.map(v => Math.round(v)).join(' x ')} mm. ${CLAYS[p.clay].name}, ${p.shrink}% shrinkage, so the print is enlarged x${k.toFixed(3)} to ${s.map(v => Math.round(v * k)).join(' x ')} mm${I.spare ? ' (without the spare)' : ''}. All files in millimetres, Z up.\nMesh detail ${h.toFixed(2)} mm fired, ${I.tris.toLocaleString('en')} triangles, closed mesh.${pl.length ? ' Cavity grid ' + pl[0].step.toFixed(3) + ' mm fired.' + (pl[0].step > h + .0001 ? ' Check fit before tooling. This cavity is sampled more coarsely than the master.' : '') : ''}\n\nMOLD: ${I.parts} PARTS\nTop: lifts straight up. Bottom: pulls straight down${I.spare ? `, with the pour hole (${Math.round(I.spare.d)} mm fired)` : '. There is no pour hole in these files: cut one where it suits you'}.${I.caps.length ? ` ${I.caps.length === 1 ? 'Cut face: one part that pulls straight out from the face' : 'End faces: one part each, pulled straight out along the bread'}. Take the face parts off first.` : ''}\n${p.parting === 'flat' ? 'The parting line is flat.' : 'The parting line runs along the widest level of the bread and moves gently up and down with it: bed the print in clay up to the red line in the mold-lines picture.'}\nNo undercuts: every surface was checked against its own pulling direction${I.catches ? ` (${I.catchArea.toFixed(1)} mm2 of specks below casting size remain)` : ''}. Body draft setting ${p.draft} degrees.\n${I.spare ? `Printed tube Ø${(I.spare.d*k).toFixed(1)} mm at base, Ø${(I.spare.tip*k).toFixed(1)} mm nominal tip. Check drainage and trim at leather-hard.\n` : ''}\nPlaster walls ${p.plasterWall} mm. This design was checked on the computer, not test cast.\n`);
+    const moldPlan = I.radial ? [
+      'CANNELÉ · 3 + 1',
+      I.catches ? 'This split would catch. Have the mold maker choose custom parting for this master.'
+        : 'Lift the keyed crown in +Z first. Then slide each of the three side blocks out radially.',
+      ...I.sideDirs.map(([x,y], i) => `Side ${i+1} pulls along (${x.toFixed(3)}, ${y.toFixed(3)}, 0).`),
+      I.spare ? 'The tube is centred between the three sides.' : 'No tube. Plan a feed in the plaster at the centre of the flat base.',
+      'Check the keys and base junction, provide vents and test release before casting. The side pieces slide across the base.'
+    ].join('\n') : `MOLD: ${I.parts} PARTS\nTop: lifts straight up. Bottom: pulls straight down${I.spare ? `, with the pour hole (${Math.round(I.spare.d)} mm fired)` : '. There is no pour hole in these files: cut one where it suits you'}.${I.caps.length ? ` ${I.caps.length === 1 ? 'Cut face: one part that pulls straight out from the face' : 'End faces: one part each, pulled straight out along the bread'}. Take the face parts off first.` : ''}\n${p.parting === 'flat' ? 'The parting line is flat.' : 'The parting line runs along the widest level of the bread and moves gently up and down with it: bed the print in clay up to the red line in the mold-lines picture.'}\nNo undercuts: every surface was checked against its own pulling direction${I.catches ? ` (${I.catchArea.toFixed(1)} mm2 of specks below casting size remain)` : ''}. Body draft setting ${p.draft} degrees.`;
+    files['README.txt'] = fflate.strToU8(`Panis Studio: ${p.name}\n\nFired size ${s.map(v => Math.round(v)).join(' x ')} mm. ${CLAYS[p.clay].name}, ${p.shrink}% shrinkage, so the print is enlarged x${k.toFixed(3)} to ${s.map(v => Math.round(v * k)).join(' x ')} mm${I.spare ? ' (without the spare)' : ''}. All files in millimetres, Z up.\nMesh detail ${h.toFixed(2)} mm fired, ${I.tris.toLocaleString('en')} triangles, closed mesh.${pl.length ? ' Cavity grid ' + pl[0].step.toFixed(3) + ' mm fired.' + (pl[0].step > h + .0001 ? ' Check fit before tooling. This cavity is sampled more coarsely than the master.' : '') : ''}\n\n${moldPlan}\n${I.spare ? `Printed tube Ø${(I.spare.d*k).toFixed(1)} mm at base, Ø${(I.spare.tip*k).toFixed(1)} mm nominal tip. Check drainage and trim at leather-hard.\n` : ''}\nPlaster walls ${p.plasterWall} mm. This design was checked on the computer, not test cast.\n`);
     const n = Object.keys(files).length, zip = fflate.zipSync(files, { level: 4 }); if (!dl && window.__testDl) dl = window.__testDl; const data = new Blob([zip], { type: 'application/zip' }), sz = (zip.length / 1e6).toFixed(1);
     if (!dl) { say('warn', 'Downloads are not available in this view. Open the page in claude.ai or the Claude app to save the file.'); return; } say('note', `The zip is ready (${sz} MB). Confirm the download…`); await dl.save({ filename: base + '.zip', data });
+    if (I.radial && I.catches) {
+      say('warn', `Saved ${base}.zip. This master needs custom mold splits. The 3 + 1 layout would catch.`);
+      return;
+    }
     if (pl.length && pl[0].step > h + .0001) {
       say('warn', `Saved ${base}.zip. The cavity grid is coarser than the master at this size. Check fit or form the plaster directly on the printed master.`);
       return;

@@ -9,12 +9,12 @@ const PN = Function(core.replace('return { build, molds,', 'return { model, buil
 const designs = {
   tete: [80, 79, 66],
   palmier: [120, 81, 17],
-  madeleine: [79, 50, 31],
+  madeleine: [78, 51, 33],
   cannele: [55, 55, 56]
 };
 
 for (const [bread, expected] of Object.entries(designs)) {
-  test(bread + ' has a closed master, two mold halves and no automatic tube', () => {
+  test(bread + ' has a closed master, matching mold blocks and no automatic tube', () => {
     const p = { ...PN.defaults(bread), seed: 3 };
     const m = PN.build(p, .4, { keep: true, check: true, colour: true });
     assert.equal(m.info.open, 0);
@@ -26,8 +26,13 @@ for (const [bread, expected] of Object.entries(designs)) {
     for (let i = 2; i < m.pos.length; i += 3) base = Math.min(base, m.pos[i]);
     assert.ok(Math.abs(base) < .1, 'Seat at the print plane');
     const molds = PN.molds(m.E, 1.0);
-    assert.deepEqual(molds.map(b => b.name).sort(), ['bottom', 'top']);
-    for (const b of molds) assert.ok(b.volume > 0 && b.pos.every(Number.isFinite));
+    const names = bread === 'cannele' ? ['crown', 'side-1', 'side-2', 'side-3'] : ['bottom', 'top'];
+    assert.equal(m.info.parts, names.length);
+    assert.deepEqual(molds.map(b => b.name).sort(), names);
+    for (const b of molds) {
+      assert.ok(b.volume > 0 && b.pos.every(Number.isFinite));
+      assert.equal(PN.meshFaults(b), 0);
+    }
   });
 }
 
@@ -89,7 +94,7 @@ test('madeleine rests on the shell with a round, adjustable bump on the smooth f
   }
 });
 
-test('madeleine ribs face down, with supporting contact across seeds and rib counts', () => {
+test('madeleine ribs meet the plane tangentially without a cropped seat', () => {
   const f = form('madeleine');
   assert.ok(height(f, 4, 3, true) - height(f, 4, 0, true) > 2);
   assert.ok(height(f, 4, 3) > height(f, 4, 0) - 1);
@@ -100,10 +105,59 @@ test('madeleine ribs face down, with supporting contact across seeds and rib cou
       assert.ok(m.pos[i] >= 0);
       if (m.pos[i] < .04) contacts++;
     }
-    assert.ok(contacts > 10);
+    assert.ok(contacts > 0 && contacts < 50, 'Expected curved rib contact, got ' + contacts);
     assert.equal(m.info.catches, 0);
     assert.equal(m.info.open, 0);
   }
+});
+
+test('the lowest madeleine rib curves away towards both ends', () => {
+  const f = form('madeleine');
+  const z = Array.from({length:25}, (_,i) => height(f, i - 6, 0, true));
+  const j = z.indexOf(Math.min(...z));
+  assert.ok(j > 5 && j < 19);
+  assert.ok(z[j-5] > z[j] + .13 && z[j+5] > z[j] + .13);
+});
+
+test('the whole cannelé preserves real side pores in the 3 + 1 master', () => {
+  const p = { ...PN.defaults('cannele'), seed:3 };
+  for (const changes of [{}, { rough:0, blister:0 }, { simpleMold:true }]) {
+    const m = PN.build({...p, ...changes}, .4, { keep:true, check:true });
+    const {F, nx, ny, nz, h, z0} = m.E;
+    // Small returning slopes on the flanks are visible to a side piece.
+    // A purely vertical pull would fill them all the way down to the base.
+    let pores = 0;
+    for (let i = 0; i < nx*ny; i++) for (let j = 0; j < nz-1; j++) {
+      const k = i*nz+j, z = z0+j*h;
+      if (z > 8 && z < 40 && F[k]<0 && F[k+1]>0) pores++;
+    }
+    assert.equal(m.info.open, 0);
+    assert.equal(m.info.catches, 0);
+    if (changes.simpleMold || changes.rough === 0) assert.equal(pores, 0);
+    else assert.ok(pores > 100, pores);
+    if (changes.simpleMold) assert.deepEqual(PN.molds(m.E,1).map(b=>b.name), ['top','bottom']);
+    else {
+      const dirs = m.info.sideDirs;
+      assert.equal(dirs.length, 3);
+      for (const [i, [x,y,z]] of dirs.entries()) {
+        const d = dirs[(i+1)%3];
+        assert.equal(z,0);
+        assert.ok(Math.abs(x*d[0]+y*d[1]+.5)<1e-6);
+      }
+    }
+  }
+});
+
+test('a custom cannelé with side catches can export the master alone', () => {
+  const worker = page.split('<script id="workersrc" type="text/plain">')[1].split('</script>')[0];
+  const p = { ...PN.defaults('cannele'), seed:3, cuts:16, flute:5 };
+  let message;
+  const run = Function('PN','postMessage','let onmessage;'+worker+';return onmessage;')(PN, data => {message=data;});
+  run({ data:{ type:'export', p, h:.6, opt:{molds:true} } });
+  assert.match(message.error, /would catch/);
+  run({ data:{ type:'export', p, h:.6, opt:{molds:false} } });
+  assert.ok(message.res.stl.length && message.res.info.catches);
+  assert.equal(message.res.info.open, 0);
 });
 
 test('palmier retains a solid bridge, twin lobes and folded relief on both faces', () => {
@@ -121,6 +175,8 @@ test('small cannelé accepts a custom tube and keeps it off when explicitly disa
   const p = { ...PN.defaults('cannele'), len: 38, spareD: 10, spareLen: 16 };
   const m = PN.build({ ...p, pour: true }, .45, { check: true, keep: true });
   assert.ok(m.info.spare && m.info.open === 0 && m.info.catches === 0);
+  assert.equal(m.info.spare.x, 0);
+  assert.equal(m.info.spare.y, 0);
   assert.equal(m.E.Rsp, 5);
   assert.equal(m.E.Lsp, 16);
   assert.equal(PN.build({ ...p, pour: false }, .45).info.spare, null);
