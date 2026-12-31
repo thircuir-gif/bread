@@ -107,7 +107,7 @@ button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid 
 <body>
 <div class="app">
   <aside class="side">
-    <div class="brand"><b>Panis</b><input id="name" aria-label="Design name" value="Croissant"><small class="note" style="white-space:nowrap;margin:0">v1.2.6</small></div>
+    <div class="brand"><b>Panis</b><input id="name" aria-label="Design name" value="Croissant"><small class="note" style="white-space:nowrap;margin:0">v1.2.7</small></div>
     <div class="tabs" role="tablist" style="grid-template-columns:repeat(6,auto)">
       <button role="tab" aria-selected="true" data-tab="bread">Bread</button>
       <button role="tab" aria-selected="false" data-tab="crust">Crust</button>
@@ -136,8 +136,9 @@ button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid 
       <section class="pane" id="pane-crust" hidden>
         <div id="scoreBox"><h3>Scoring</h3><div class="chips" id="scoring"></div><div id="sl-score"></div></div>
         <h3>Crust</h3>
+        <div class="seg" id="mieSkin" hidden><button data-v="smooth">Smooth</button><button data-v="texture">Textured</button></div>
         <div id="sl-crust"></div>
-        <h3>Seeds</h3>
+        <h3 id="seedsTitle">Seeds</h3>
         <div class="chips" id="seedKind"></div>
         <div id="sl-seed"></div>
       </section>
@@ -535,22 +536,34 @@ const PN = (() => {
     const a = (toast ? p.width : p.len) / 2, b = p.width / 2;
     const r = Math.min(p.corner, a * .6, b * .6), tan = Math.tan(p.draft * Math.PI / 180);
     const M = { bb: [-a - 6, -b - 6, a + 6, b + 6], top: H + 8, part: H / 2, S: [], crumb: 'fine', toast, H };
-    // The cut shows the cross section of a lidded loaf. The sides relax
-    // inwards after baking, most along the lid and least at the pan floor.
+    // A lidded pan leaves smooth faces. As the loaf cools the long sides
+    // relax slightly, with a different bow on each side. The coefficients
+    // are constant across a loaf, independent of mesh spacing.
+    const smooth = M.smoothMie = !p.mieTexture;
+    const bow = Math.min(1, b / 45) * (1 + .75 * p.irr);
+    const random = rng(p.seed * 7919 + 23);
+    const tilt = () => (random() - .5) * Math.min(1, .28 + 3 * VY);
+    const left = tilt(), right = tilt(), crown = tilt(), end = tilt();
+    // Broad shoulders left by the folds of dough in the tin.
+    const sag = (x, y) => (1 - x * x) * (1 + .43 * Math.sin(5.3 * x + .72 * y + 2 * left)
+      - .23 * Math.cos(8.4 * x - .9 * y - 3 * right));
     const inside = (x, y) => {
-      let u = Math.abs(x) - a, v = Math.abs(y) - b;
-      if (toast && Math.max(u, v) > -12) {
-        const X = x / a, Y = y / b;
-        const soft = Math.min(1, b / 35);
-        u += .10 + soft * ((1.11 + .23 * Math.sign(x) + .45 * Y) * (1 - Y * Y)
-          + .32 * fbm(y * .086, 8, x > 0 ? 117 : 118) + .13 * noise(y * .56, 6, x > 0 ? 70 : 71));
-        v += .05 + soft * ((y > 0 ? 1.84 : .54) * (1 - X * X)
-          + .34 * fbm(x * .065, 4, y > 0 ? 119 : 120) + .13 * noise(x * .52, 6, y > 0 ? 66 : 67));
-      }
-      // Slightly tighter upper corners where dough met the lid.
-      const corner = toast && y > 0 ? .69 * r : r;
-      u += corner; v += corner;
-      return corner - Math.min(Math.max(u, v), 0) - Math.hypot(Math.max(0, u), Math.max(0, v));
+      const X = clamp(x / a, -1, 1), Y = clamp(y / b, -1, 1);
+      const u = Math.abs(x) - a + bow * (1 - Y * Y) *
+        (toast ? 1.03 + (x < 0 ? left : right) + .37 * Y : .48 + .26 * Y + end * X);
+      const v = Math.abs(y) - b + bow * (toast
+        ? (1 - X * X) * ((y > 0 ? 1.53 + crown : .43) + .23 * X)
+        : (1.17 + (y < 0 ? left : right)) * sag(X, Y));
+      const corner = toast ? r * (.845 - .155 * Y) : r;
+      return corner - Math.min(Math.max(u, v) + corner, 0)
+        - Math.hypot(Math.max(0, u + corner), Math.max(0, v + corner));
+    };
+    // Blend the two pull slopes through the widest part without a crease.
+    // The draft pass below uses this same monotone profile on both sides.
+    const blend = Math.min(10, H * .22);
+    M.recede = z => {
+      const d = Math.abs(z - M.part);
+      return tan * (smooth ? (d < blend ? d * d / (2 * blend) : d - blend / 2) : d);
     };
     // Dough fibres turn together around the roll. Stretch small cells in
     // that direction, with denser, compressed cells against the pan walls.
@@ -645,22 +658,20 @@ const PN = (() => {
       return lerp(lerp(map[q], map[q + 1], v - j), lerp(map[q + n], map[q + n + 1], v - j), u - i);
     }
     function relief(map, x, y, edge, salt) {
-      // A torn transition between toasted skin and soft interior, with
-      // a few broken fissures where the two shrank at different rates.
-      const margin = 2.55 + .54 * fbm(x * .17, y * .17, 93) + .28 * noise(x * .86, y * .86, salt);
-      const gap = edge - margin, rim = sst(-.8, 2.15, gap);
-      const split = Math.exp(-1.95 * gap * gap) * sst(-.5, .38, noise(x * .16, y * .16, salt + 1));
+      // The cut edge rolls softly into the crumb without a scored outline.
+      // Keep every pore and cut mark inside the crust on both faces.
+      const gap = edge - 2.55;
+      const rim = sst(-.85, 2.15, gap);
+      if (!rim) return 0;
       const cut = .10 * noise(.087 * x, .095 * y, salt + 12) + .055 * fbm(x * .13, y * 1.33, salt + 23);
-      const skin = .15 + .14 * fbm(x * .62, y * .62, salt + 27);
       const pocket = pores(map, x, y);
       const face = kind === 'fine' ? p.crumbDepth * pocket
         : crumb(kind, edge, clamp(1 - edge / b, 0, 1), Math.atan2(y, x), x, y, p.crumbDepth, pocket);
       // Compression against the crust affects deep bubbles on either cut face.
-      // Leave the fine cut marks, torn rim and central crumb untouched.
       const packed = kind === 'fine' ? .48 * (1 - sst(0, 5, gap)) * Math.max(0, face - .38) : 0;
-      return clamp(cut + lerp(skin, .25 + face - packed, rim) + .67 * split, .01, H * .26);
+      return rim * clamp(.25 + cut + face - packed, .01, H * .26);
     }
-    let x, y, edge, low, high, score, wrinkle;
+    let x, y, edge, low, high, score, lidRadius;
     M.col = (X, Y) => {
       x = X; y = Y; edge = inside(x, y);
       if (edge < -5) return false;
@@ -669,23 +680,20 @@ const PN = (() => {
       if (toast) {
         high -= relief(maps[0], x, y, edge, 34);
         low += relief(maps[1], x, y, edge, 78);
-        if (edge < 3) {
-          const f = .37 * x + .42 * y + .36 * noise(x * .12, y * .12, 67);
-          wrinkle = .19 * fbm(f, 4.5, 92) - .34 * sst(.43, .89, noise(f * .59, 2, 90));
-        } else wrinkle = 0;
+      } else {
+        // The base stays flat. A gentle, off-centre dip spans the lid.
+        const u = clamp(x / a, -1, 1), v = clamp(y / b, -1, 1);
+        const dip = sag(u, -v);
+        high -= bow * (dip * (.81 + .32 * v) + (1 - v * v) * (.74 + crown + .28 * u));
+        lidRadius = r * (1 + .22 * dip + .13 * v);
       }
       return true;
     };
     M.at = z => {
       const up = (z - H / 2) * 2 / H;
-      let side = edge - Math.abs(z - H / 2) * tan;
-      if (toast && edge < 3) {
-        // Crust wrinkles run along the length of the loaf. Roll the two
-        // sawn edges inwards without raising a ridge halfway up the side.
-        side += wrinkle - .21 * up * up - .24 * sst(.67, 1, Math.abs(up));
-      }
-      let f = smin(side, Math.min(z - low, high - z + score * sst(0, .5, up)), toast ? .78 : 2 * r);
-      if (Math.abs(f) < 3.2 + 3.5 * p.crack) {
+      const side = edge - M.recede(z) - (toast ? .30 * up * up : 0);
+      let f = smin(side, Math.min(z - low, high - z + score * sst(0, .5, up)), toast ? 1.10 : 2 * lerp(r, lidRadius, sst(.05, .65, up)));
+      if (!smooth && Math.abs(f) < 3.2 + 3.5 * p.crack) {
         const skin = toast ? 1 - sst(.4, 2.1, edge) : 1;
         if (skin) f += skin * crust(p, x, y, z, up, 0);
       }
@@ -828,7 +836,7 @@ S.push(rope(catmull([[-U * .98, -U * .5, zz], [-U * .7, -U * .72, zz], [-U * .3,
     batard: T('Bâtard', 'Bread', 'A short, full loaf with one long cut.', { len: 260, width: 122, scoring: 'classic', cuts: 1, cutW: 50, cutD: 8.5, ear: 6, crackle: .5, blister: .6, rings: 0, rough: .5, bake: .68 }, ['bend']),
     epi: T('Épi', 'Bread', 'A baguette snipped into a wheat ear.', { len: 380, width: 78, cuts: 8, crackle: .3, rough: .45, blister: 0.4, bake: .6 }, ['cuts', 'open']),
     boule: T('Sourdough boule', 'Bread', 'Round country loaf with basket rings and blisters.', { len: 215, scoring: 'classic', cuts: 5, cutW: 58, cutD: 9, ear: 6, rings: .8, blister: .8, crackle: .4, rough: .5, bake: .7 }, []),
-    mie: T('Pain de mie', 'Bread', 'A square white loaf baked under a lid. The slice lies flat with fine crumb on both sides.', { len: 230, width: 100, cut: 'slice', sliceT: 14, rough: .25, irr: 0, vary: .05, bake: .65, corner: 3, toast: .17 }, ['corner', 'toast']),
+    mie: T('Pain de mie', 'Bread', 'A smooth square loaf baked under a lid. Only the cut faces show the crumb.', { len: 230, width: 100, cut: 'slice', sliceT: 14, mieTexture: false, rough: .25, irr: 0, vary: .05, bake: .65, corner: 3, toast: .17 }, ['corner', 'toast']),
     tin: T('Tin loaf', 'Bread', 'Straight sides from the tin and a risen crown.', { len: 230, width: 112, scoring: 'classic', cuts: 1, cutW: 34, cutD: 6.5, ear: 2.6, rough: 0.6, blister: 0.35, wrinkle: 0.3, bake: .55 }, []),
     shokupan: T('Milk loaf', 'Bread', 'Japanese tin loaf in three soft humps.', { len: 210, width: 108, humps: 3, plump: 1.05, scoring: 'none', cuts: 0, rough: 0.45, wrinkle: 0.4, bake: .6 }, ['humps']),
     grain: T('Seeded loaf', 'Bread', 'Heavy tin loaf under oats, dense inside.', { len: 220, width: 100, plump: .9, scoring: 'none', cuts: 0, rough: .9, seedKind: 'oats', seedAmt: .85, crackle: .4, bake: .72, crumb: 'grain' }, []),
@@ -855,6 +863,8 @@ S.push(rope(catmull([[-U * .98, -U * .5, zz], [-U * .7, -U * .72, zz], [-U * .3,
   // Only x and y move sideways, so every column stays a column and the two halves still pull straight off.
   const TINS = new Set(['mie', 'tin', 'shokupan', 'grain', 'cinnamon', 'kouglof', 'tete', 'panettone', 'nanterre', 'painchoc']);
   function handmade(p, M) {
+    // Mie already accounts for irregularity in its outline and lid.
+    if (p.bread === 'mie') { M.topc = M.top; return (x, y) => [x, y]; }
     const [a, b, c, d] = M.bb, W0 = Math.min(c - a, 2.4 * (d - b)), H = M.top - 8, k = p.irr * (TINS.has(p.bread) ? .35 : 1), A = .03 * k * W0, f = 2.1 / W0, t = hash(3, 9, SEED) * TAU, tx = Math.cos(t) / (c - a), ty = Math.sin(t) / (d - b), kz = p.irr;
     const w = (x, y) => [x + A * (noise(x * f + 11, y * f, 61) + .35 * noise(x * f * 2.6, y * f * 2.6, 62)), y + A * .8 * (noise(x * f, y * f + 17, 63) + .35 * noise(x * f * 2.6, y * f * 2.6, 64))];
     const col = M.col, at = M.at; let g = 0;
@@ -964,12 +974,16 @@ S.push(rope(catmull([[-U * .98, -U * .5, zz], [-U * .7, -U * .72, zz], [-U * .3,
     }
     // 4. close every column towards the parting, with draft
     const G = tan * h;
+    // For a lidded loaf the split is horizontal. Use the exact change
+    // in setback per layer, including when the split falls between samples.
+    const slopes = M.smoothMie ? Float64Array.from({ length: nz }, (_, k) =>
+      Math.abs(M.recede(z0 + (k + 1) * h) - M.recede(z0 + k * h))) : null;
     const partIndex = (i, j) => clamp(Math.round((part(x0 + i * h, y0 + j * h) - z0) / h), 1, nz - 2);
     function shut() {
       for (let i = 0; i < nx; i++) for (let j = 0; j < ny; j++) {
         const o = (i * ny + j) * nz, kp = partIndex(i, j);
-        for (let k = nz - 2; k >= kp; k--) F[o + k] = Math.max(F[o + k], F[o + k + 1] + G);
-        for (let k = 1; k <= kp; k++) F[o + k] = Math.max(F[o + k], F[o + k - 1] + (z0 + k * h < 0 ? tubeSlope * h : G));
+        for (let k = nz - 2; k >= kp; k--) F[o + k] = Math.max(F[o + k], F[o + k + 1] + (slopes ? slopes[k] : G));
+        for (let k = 1; k <= kp; k++) F[o + k] = Math.max(F[o + k], F[o + k - 1] + (z0 + k * h < 0 ? tubeSlope * h : slopes ? slopes[k - 1] : G));
       }
     }
     shut();
@@ -1127,11 +1141,12 @@ for (let e = 0; e < 4; e++) { T.set(A); let hit = 0; for (let q = ny + 1; q < nx
       for (const q of E.caps) { const r = q.rel[clamp(Math.round((y - E.y0) / E.h), 0, E.ny - 1) * E.nz + clamp(Math.round((z - E.z0) / E.h), 0, E.nz - 1)], e = (q.d - x) * q.s; if (nor[3 * v] * q.s > .35 && e < r + .8 || r > .1 && e < r + 4 && e > -2) { const t = clamp(r / 6, 0, 1); c = crumbC.map((u, i) => u * lerp(1, [.8, .66, .45][i], t)); if (q.choc) q.choc.forEach((s, i) => { if (Math.hypot(y - s[0], (z - s[1]) * 1.25) < q.rc[i] * .96) c = choc; }); } }
       if (M.toast && z >= -.5 && z <= M.H + .5) {
         const e = M.inside(x, y), depth = Math.min(z, M.H - z), face = z > M.H / 2 ? 34 : 78;
-        const edge = e - .54 * fbm(x * .17, y * .17, 93) - .28 * noise(x * .86, y * .86, face);
+        const edge = e;
         const grain = fbm(x * .75, y * .75, face + 7);
         const t = p.toast * sst(.4, 7, edge) * clamp(.93 + .33 * noise(x * .05, y * .05, face) + .16 * grain, 0, 1.4);
         const shade = (1 - .52 * sst(.5, 1.8, depth)) * (1 + .11 * grain);
-        const browning = clamp(p.bake + .10 * fbm(.12 * x, .13 * y, .19 * z) + .08 * grain + .035 * (y / (p.width / 2)), 0, 1) * 3.99;
+        const browning = clamp(p.bake + .035 * (y / (p.width / 2)) +
+          (M.smoothMie ? .05 * noise(x / p.width, y / p.width, 75) : .10 * fbm(.12 * x, .13 * y, .19 * z) + .08 * grain), 0, 1) * 3.99;
         const b = Math.floor(browning);
         c = white.map((u, i) => {
           const crust = lerp(R[b][i], R[b + 1][i], browning - b);
@@ -1139,6 +1154,11 @@ for (let e = 0; e < 4; e++) { T.set(A); let hit = 0; for (let q = ny + 1; q < nx
           const inner = lerp(crust, R[1][i], .60 * sst(1.0, 3.3, edge));
           return lerp(inner, centre * shade, sst(1.84, 4.25, edge));
         });
+      }
+      if (!c && M.smoothMie) {
+        const b = clamp(p.bake + .045 * noise(2 * x / p.len, 2 * y / p.width, z / H) + .065 * (z / H - .5), 0, 1) * 3.999;
+        const i = Math.floor(b);
+        c = p.bake <= .001 ? white : R[i].map((u, k) => lerp(u, R[i + 1][k], b - i));
       }
       if (!c) { if (M.col(x, y)) M.at(z); const up = nor[3 * v + 2]; let b = p.bake <= .001 ? 0 : p.bake + .13 * (up * .5 + z / H - .6) + .11 * noise(x * .035, y * .035, z * .035) + .07 * noise(x * .11, y * .11, z * .11) + .035 * noise(x * .6, y * .6, z * .6) + AX.dark * .7 - AX.pale * .62 * (.4 + p.bake * .6); b = clamp(b, .02, 1) * 3.999; if (z < 2.5 && !M.golden) b = clamp(p.bake + .1, 0, 1) * 3.999; const i = clamp(Math.floor(b) || 0, 0, 3), t = b - i; c = [0, 1, 2].map(q => lerp(R[i][q], R[i + 1][q], t)); if (p.bake <= .001) c = white.map(q => q * .97); if (AX.flour) c = c.map((q, i) => lerp(q, white[i], AX.flour * .8)); if (AX.seed) c = seed; if (AX.choc) c = choc; }
       C[3 * v] = c[0]; C[3 * v + 1] = c[1]; C[3 * v + 2] = c[2];
@@ -1353,6 +1373,7 @@ chips('#clays', Object.entries(CLAYS).map(([k, c]) => [k, `${c.name} · ${c.shri
 const setCut = v => { P.cut = v; push(); sync(); faceCut = true; change(); };
 segs('#cut', () => P.cut, setCut);
 segs('#mieCut', () => P.cut, setCut);
+segs('#mieSkin', () => P.mieTexture ? 'texture' : 'smooth', v => { P.mieTexture = v === 'texture'; push(); sync(); change(); });
 segs('#finish', () => P.finish, v => { P.finish = v; push(); look(); if (view !== 'clay') setView('clay'); });
 segs('#parting', () => P.parting, v => { P.parting = v; push(); change(); });
 segs('#pour', () => P.pour ? 'yes' : 'no', v => { P.pour = v === 'yes'; push(); sync(); change(); });
@@ -1374,6 +1395,12 @@ function sync() {
   const row = (g, k) => $(`#sl-${g} [data-k=${k}]`); row('size', 'width').hidden = !PN.HASW.has(P.bread) && P.bread !== 'swirl' || P.bread === 'swirl'; row('size', 'len').querySelector('label').textContent = PN.HASW.has(P.bread) ? 'Length' : 'Across';
   const mie = P.bread === 'mie', toast = mie && P.cut === 'slice';
   $('#mieCut').hidden = !mie;
+  $('#mieSkin').hidden = !mie;
+  const smoothMie = mie && !P.mieTexture;
+  for (const k of ['rough', 'blister', 'crackle', 'crack', 'wrinkle']) row('crust', k).hidden = smoothMie;
+  $('#seedsTitle').hidden = $('#seedKind').hidden = $('#sl-seed').hidden = smoothMie;
+  row('size', 'irr').querySelector('label').textContent = mie ? 'Shape variation' : 'Crooked';
+  row('mold', 'draft').querySelector('label').textContent = smoothMie ? 'Side draft' : 'Min. draft';
   $('#toastNote').hidden = !toast;
   row('size', 'width').querySelector('label').textContent = mie ? 'Square side' : 'Width';
   row('size', 'len').hidden = toast;
@@ -1386,7 +1413,7 @@ function sync() {
   $('#cutNote').textContent = toast ? 'Square toast lies flat. Each face has its own crumb and lifts straight out of the mold.' : { whole: 'The whole bread.', half: 'Cut across, one half kept. The cut face gets its own mold part.', slice: 'One slice with crust all around. Both faces get their own mold part.', split: 'Opened like a sandwich: the lower half, crumb facing up. Two mold parts are enough.' }[P.cut];
   $('#exResNote').textContent = { '0.6': 'About 0.6 mm triangles, small files.', '0.4': 'About 0.4 mm. Keeps the layers and blisters crisp.', '0.3': 'About 0.3 mm, for small breads. Files can pass 200 MB and take a few minutes.' }[P.exRes];
   $('#name').value = P.name; $('#seed').value = P.seed; $('#sizeNote').textContent = P.scale === 1 && (toast ? P.width === D.width && P.sliceT === D.sliceT : P.len === D.len) ? 'life size, after firing' : 'after firing';
-  for (const s of ['#scoring', '#seedKind', '#crumb', '#clays', '#cut', '#mieCut', '#finish', '#parting', '#pour', '#exRes', '#tool']) $(s).sync(); $$('#picker button').forEach(b => b.setAttribute('aria-pressed', b.dataset.b === P.bread));
+  for (const s of ['#scoring', '#seedKind', '#crumb', '#clays', '#cut', '#mieCut', '#mieSkin', '#finish', '#parting', '#pour', '#exRes', '#tool']) $(s).sync(); $$('#picker button').forEach(b => b.setAttribute('aria-pressed', b.dataset.b === P.bread));
   const n = P.marks.length; $('#markCount').textContent = n ? `${n} mark${n > 1 ? 's' : ''} by hand. They belong to this bread: choosing another one starts clean.` : 'No hand work yet.'; $('#markUndo').disabled = $('#markClear').disabled = !n; look();
 }
 

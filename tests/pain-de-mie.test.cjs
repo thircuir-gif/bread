@@ -3,9 +3,9 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 
-const page = fs.readFileSync(path.join(__dirname, '..', 'index.html'), 'utf8');
+const page = fs.readFileSync(process.env.STUDIO_PAGE || path.join(__dirname, '..', 'index.html'), 'utf8');
 const core = page.split('<script id="core">')[1].split('</script>')[0];
-const PN = Function(core + ';return PN;')();
+const PN = Function(core.replace('return { build, molds,', 'return { model, build, molds,') + ';return PN;')();
 const p = { ...PN.defaults('mie'), seed: 3 };
 
 function dimensions(m, expected) {
@@ -19,6 +19,12 @@ test('flat toast has a square perimeter, two textured faces and two mold halves'
   assert.equal(p.cut, 'slice');
   const m = PN.build(p, .4, { check: true, keep: true });
   dimensions(m, [100, 100, 14]);
+  let minZ = Infinity, maxZ = -Infinity;
+  for (let i = 2; i < m.pos.length; i += 3) {
+    minZ = Math.min(minZ, m.pos[i]);
+    maxZ = Math.max(maxZ, m.pos[i]);
+  }
+  assert.ok(Math.abs(maxZ - minZ - p.sliceT) < .05, 'rim must retain the specified slice thickness');
   assert.ok(m.info.toast);
   assert.equal(m.info.parts, 2);
   const depths = [0, 0];
@@ -54,4 +60,50 @@ test('whole and half loaves have a flat lid and square cross section', () => {
     assert.equal(m.info.parts, cut === 'whole' ? 2 : 3);
     dimensions(m, [cut === 'whole' ? 230 : 115, 100, 100]);
   }
+});
+
+test('smooth pain de mie keeps long curves on all four sides, without local grain or a parting ridge', () => {
+  for (const seed of [3, 7, 52]) for (const cut of ['slice', 'whole', 'half']) {
+    const q = { ...p, seed, cut, irr: .85, rough: 1.1, wrinkle: .95, blister: .8, crackle: .7 };
+    // Older saved settings have the common crust parameters but no surface switch.
+    delete q.mieTexture;
+    const f = PN.model(q);
+    const z = (cut === 'slice' ? q.sliceT : q.width) / 2;
+    const ax = cut === 'slice' ? q.width / 2 : q.len / 2;
+    for (const sign of [-1, 1]) for (const alongX of [true, false]) {
+      const span = alongX ? ax : q.width / 2;
+      const sides = [];
+      for (let t = -span * .8; t <= span * .8; t += .5) {
+        const x = alongX ? t : sign * ax, y = alongX ? sign * q.width / 2 : t;
+        assert.ok(f.col(x, y));
+        const s = f.at(z);
+        assert.ok(s - f.at(z - .1) < .001 && s - f.at(z + .1) < .001, 'sharp split');
+        assert.ok(f.at(z - 3) < s && f.at(z + 3) < s, 'both halves need a pull slope');
+        sides.push(s);
+      }
+      assert.ok(Math.max(...sides) - Math.min(...sides) > .08, 'broad bow missing');
+      for (let i = 1; i < sides.length - 1; i++) {
+        assert.ok(Math.abs(sides[i-1] + sides[i+1] - 2 * sides[i]) < .006, 'rough spot on the crust');
+      }
+    }
+  }
+});
+
+test('only a deliberate texture selection adds grain and blisters to pain de mie', () => {
+  const control = { ...p, cut: 'whole' };
+  const marks = { rough: 1, wrinkle: .95, crackle: .8, blister: 1 };
+  const profile = props => {
+    const f = PN.model({ ...control, ...props });
+    return Array.from({length: 141}, (_, i) => {
+      assert.ok(f.col(i - 70, 0));
+      return f.at(100);
+    });
+  };
+  const plain = profile({});
+  assert.deepEqual(profile(marks), plain);
+  assert.notDeepEqual(profile({ ...marks, mieTexture: true }), plain);
+  assert.notDeepEqual(profile({ irr: 1.1 }), plain);
+  assert.notDeepEqual(profile({ seed: 12 }), plain);
+  for (let i = 1; i < plain.length - 1; i++)
+    assert.ok(Math.abs(plain[i-1] + plain[i+1] - 2 * plain[i]) < .01, 'grain on lid');
 });
