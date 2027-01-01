@@ -107,7 +107,7 @@ button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid 
 <body>
 <div class="app">
   <aside class="side">
-    <div class="brand"><b>Panis</b><input id="name" aria-label="Design name" value="Croissant"><small class="note" style="white-space:nowrap;margin:0">v1.4.2</small></div>
+    <div class="brand"><b>Panis</b><input id="name" aria-label="Design name" value="Croissant"><small class="note" style="white-space:nowrap;margin:0">v1.4.3</small></div>
     <div class="tabs" role="tablist" style="grid-template-columns:repeat(6,auto)">
       <button role="tab" aria-selected="true" data-tab="bread">Bread</button>
       <button role="tab" aria-selected="false" data-tab="crust">Crust</button>
@@ -1215,7 +1215,7 @@ const PN = (() => {
         const outer = sst(f.length + .054, f.length - .24, r);
         const inner = sst(f.start - .059, f.start + .128, r);
         const arc = metric * f.span * TAU / sum;
-        const w = Math.max(.77, 2.42 * HH, Math.min(f.width * (.88 + .31 * r), arc * .355));
+        const w = Math.max(.77, p.cut==='whole'?0:2.42*HH, Math.min(f.width * (.88 + .31 * r), arc * .355));
         const q = offset / w, q2 = q*q;
         const line = -.69 * Math.exp(-2.83*q2);
         const lip = side ? .253 * q2 * Math.exp(1 - 1.19*q2) : .067 * q2 * Math.exp(1 - .76*q2);
@@ -1235,13 +1235,38 @@ const PN = (() => {
       const tip = (.74*leaf - .42) * sst(.028,.082,r) * sst(.23,.113,r);
       k.pinch = p.head * Math.min(1.2,R/43) * (knot + Math.min(1,p.step/2) * tip);
     }
-    return bun(p, { h:.6, m:1.95, zc:.34, over:12, colfx,
+    const M = bun(p, { h:.6, m:1.95, zc:.34, over:12, colfx,
       fx: (k,x,y,z,up) => {
         if (up<=0) return 0;
         if (AX.on) AX.pale=.92;
         return k.pleat * sst(.19,.52,up) + k.pinch * sst(.28,.72,up);
       }
     });
+    // Invert the same gather and twist used by colfx. A column of samples
+    // follows one pinch all the way to the shoulder, even if it bends.
+    M.fold = { n, R, point(r, i, u) {
+      const left = folds[i], right = folds[(i+1)%n];
+      const roll = sst(.075,.42,r) * sst(.91,.42,r);
+      const turn = lerp(left.a, i+1===n ? TAU : right.a, u)
+        + lerp(left.arch, right.arch, u) * roll * TAU/n
+        - angle - .80 * p.twist * (1 - Math.exp(-3.22*r));
+      let a = turn;
+      for (let k=0; k<3; k++) {
+        const l = 3*a + angle + 1.72*r, h = 6*a - 2.1*r;
+        a -= (a-turn + .026*vary*(Math.sin(l)+.53*Math.sin(h))) /
+             (1 + .026*vary*(3*Math.cos(l)+3.18*Math.cos(h)));
+      }
+      const X = r*R*Math.cos(a), Y = r*R*Math.sin(a);
+      // Undo the off-centre pull. The scalar unknown is the knot weight.
+      let pull = 1-sst(.2,.88,r);
+      for (let k=0; k<4; k++) {
+        const x=X+hx*pull, y=Y+hy*pull, d=Math.hypot(x,y);
+        const t=clamp((d/R-.2)/.68,0,1);
+        pull -= (pull-1+t*t*(3-2*t)) / (1+6*t*(1-t)*(x*hx+y*hy)/(.68*R*(d||1)));
+      }
+      return [X+hx*pull,Y+hy*pull];
+    }};
+    return M;
   };
   B.mantou = (p, rnd) => { const a = p.len / 2, b = p.width / 2, H = p.width * .82 * p.plump, irr = p.irr, D = dome({ norm: boxNorm(a, b, 3.6, irr), rm: b, H, zc: H * .34, zb: H * .5, m: 2.5, mb: 2.6 }); const M = domeModel(p, D, { fx: (c, x, y, z, up) => { if (AX.on) AX.pale = .95; const end = Math.abs(x) / a + .018 * irr * noise(x * .1, y * .05, 11); return .52 * irr * sst(-.14, .52, up) * Math.exp(-(((end - .82) / .082) ** 2)); }, ...square(a * 1.06, b * 1.06), top: H + 6 }); M.crumb = 'fine'; return M; };
   B.focaccia = (p, rnd) => {
@@ -1584,6 +1609,7 @@ const PN = (() => {
     if (p.bread === 'mie' || M.pastry) { M.topc = M.top; return (x, y) => [x, y]; }
     const [a, b, c, d] = M.bb, W0 = Math.min(c - a, 2.4 * (d - b)), H = M.top - 8, k = p.irr * (TINS.has(p.bread) ? .35 : 1), A = .03 * k * W0, f = 2.1 / W0, t = hash(3, 9, SEED) * TAU, tx = Math.cos(t) / (c - a), ty = Math.sin(t) / (d - b), kz = p.irr;
     const w = (x, y) => [x + A * (noise(x * f + 11, y * f, 61) + .35 * noise(x * f * 2.6, y * f * 2.6, 62)), y + A * .8 * (noise(x * f, y * f + 17, 63) + .35 * noise(x * f * 2.6, y * f * 2.6, 64))];
+    if (M.fold) M.fold.warp = w;
     const col = M.col, at = M.at; let g = 0;
     M.col = (x, y) => { const q = w(x, y); g = kz * (.13 * noise(x * f * 1.3, y * f * 1.3, 65) + .16 * (x * tx + y * ty)); return col(q[0], q[1]); };
     M.at = z => at(z * (1 + g * sst(.1 * H, .75 * H, z))); const e = A * 1.2; M.bb = [a - e, b - e, c + e, d + e]; M.topc = M.top; M.top = H * (1 + .2 * kz) + 9; return w;
@@ -1716,6 +1742,187 @@ const PN = (() => {
   }
   // ---------- build ----------
   // p in life-size mm; h = mesh step in fired mm; everything returned is in fired mm
+  // Mesh the gathered dough as a height surface. The body, spare, split
+  // and keys remain on the original draft-corrected volume grid. The top
+  // cavity receives this very same patch with its winding reversed.
+  function pleatedCrown(p, M, E) {
+    const { R,n,point,warp } = M.fold, H = p.len*.6*p.plump;
+    const quality = clamp(.3/E.h,.22,1.32);
+    // Sparse pleats have a wider sweep between folds. Give their
+    // valleys enough samples even at a coarse body resolution.
+    const cols = 8*clamp(Math.ceil((66 + 7*R/n)*quality/8),Math.max(3,Math.ceil(60/n)),32);
+    const rows = clamp(Math.ceil(4.7*R*quality),44,Math.floor(790000/(cols*n)));
+    const radius = .845, max = rows*n*cols+1;
+    const xyz = new Float32Array(3*max), tri = new Uint32Array(6*max);
+    let nv=0, nt=0;
+    function vertex(r,i,t) {
+      const [u,v] = point(r,i,t);
+      // Undo the oven warp by fixed point iteration in the dough plane.
+      let x=u, y=v;
+      for (let k=0; k<18; k++) {
+        const a=warp(x,y), dx=u-a[0], dy=v-a[1];
+        x+=dx; y+=dy;
+        if (Math.abs(dx)+Math.abs(dy)<.000001) break;
+      }
+      if (!M.col(x,y)) throw Error('The baozi crown extends past the shoulder.');
+      // Find the true surface, including the grain and handmade marks.
+      // A bracket safeguards the secant step on strongly varied dough.
+      let lo=H*.34, hi=M.top, z=H*(.34+.66*Math.sqrt(1-r*r));
+      let last=z, prev=0;
+      for (let k=0; k<24; k++) {
+        const f=M.at(z);
+        if (Math.abs(f)<.000002) break;
+        if (f>0) lo=z; else hi=z;
+        const slope = k ? (prev-f)/(z-last) : 1;
+        last=z; prev=f;
+        z+=f/clamp(slope,.15,3);
+        if (!(z>lo && z<hi)) z=(lo+hi)*.5;
+      }
+      xyz[3*nv]=x; xyz[3*nv+1]=y; xyz[3*nv+2]=z; nv++;
+    }
+    function add(a,b,c){tri[nt++]=a;tri[nt++]=b;tri[nt++]=c;}
+    vertex(0,0,0);
+    let start=0, count=1;
+    for (let j=1; j<=rows; j++) {
+      const r=radius*j/rows;
+      const per=cols/(r<.035?8:r<.075?4:r<.14?2:1);
+      const first=nv, total=per*n;
+      // More samples at the valley and at the rolled edge, fewer on
+      // the shallow centre of a fold. Never duplicate the closing seam.
+      const cluster=.94*sst(.09,.42,r);
+      const wide=sst(10,36,r*R*TAU/n);
+      for (let i=0; i<n; i++) for (let q=0; q<per; q++) {
+        const u=q/per;
+        const tight=u*u/(u*u+(1-u)*(1-u));
+        vertex(r,i,lerp(lerp(u,.5-.5*Math.cos(Math.PI*u),cluster),tight,wide));
+      }
+      for (let q=0; q<count; q++) {
+        const a=start+q, b=start+(q+1)%count;
+        const l=q*total/count, h=(q+1)*total/count;
+        for(let j=l; j<h; j++) add(a,first+j,first+(j+1)%total);
+        if (count>1) add(a,first+h%total,b);
+      }
+      start=first; count=total;
+    }
+    return {xyz:xyz.subarray(0,3*nv),tri:tri.subarray(0,nt),start,count,warp,R,H,radius,h:E.h};
+  }
+
+  function fitCrown(mesh, crown, cavity) {
+    // A strongly warped shoulder can meet a grid corner or produce a
+    // tangential edge. Look one cell farther before giving up the joint.
+    for (const width of [1.2, 1, 1.6, 2]) {
+      const fitted = attachCrown(mesh, crown, cavity, width);
+      if (fitted) return fitted;
+    }
+    throw Error('The folded crown could not meet the shoulder. Try less variation or a finer grid.');
+  }
+  function attachCrown(mesh, crown, cavity, width) {
+    const {xyz,tri,start,count,R,H,radius,warp}=crown;
+    const {pos,idx,nor}=mesh, n=pos.length/3;
+    // Remove the old crown only. Both the untouched bottom and the outside
+    // of the plaster block can project to the same point in the dough plane.
+    const distance=new Float32Array(n).fill(Infinity);
+    let ceiling=Infinity;
+    if (cavity) {
+      let top=-Infinity;
+      for(let i=2;i<pos.length;i+=3)top=Math.max(top,pos[i]);
+      ceiling=top-1;
+    }
+    for(let i=0;i<n;i++) {
+      const z=pos[3*i+2];
+      if(z<.47*H || z>=ceiling)continue;
+      const [x,y]=warp(pos[3*i],pos[3*i+1]);
+      distance[i]=Math.hypot(x,y);
+    }
+    // Preserve the exact vertices of the existing shoulder. Collect the
+    // directed boundary of its opening, cancelling shared internal edges.
+    const cut=R*radius+Math.min(.043*R,width*crown.h), links=new Map();
+    const remap=new Int32Array(n).fill(-1);
+    const I=new Uint32Array(idx.length+tri.length+3*count+6);
+    let nt=0, nv=0;
+    function edge(a,b) {
+      if(!links.delete(b*n+a))links.set(a*n+b,1);
+    }
+    for (let k=0;k<idx.length;k+=3) {
+      const a=idx[k], b=idx[k+1], c=idx[k+2];
+      const i=distance[a]<cut, j=distance[b]<cut, l=distance[c]<cut;
+      if (i||j||l) {
+        if(!i&&!j)edge(a,b);
+        if(!j&&!l)edge(b,c);
+        if(!l&&!i)edge(c,a);
+      } else {
+        I[nt++]=a;I[nt++]=b;I[nt++]=c;
+        remap[a]=remap[b]=remap[c]=0;
+      }
+    }
+    const ends=new Map();
+    for(const key of links.keys()) {
+      const a=Math.floor(key/n), b=key%n;
+      ends.set(cavity?b:a,cavity?a:b);
+    }
+    if(!ends.size || ends.size!==links.size) return null;
+    for(let i=0;i<n;i++)if(remap[i]===0)remap[i]=nv++;
+    const P=new Float32Array(3*nv+xyz.length), N=new Float32Array(P.length);
+    for(let i=0;i<n;i++)if(remap[i]>=0)for(let k=0;k<3;k++){
+      P[3*remap[i]+k]=pos[3*i+k]; N[3*remap[i]+k]=nor[3*i+k];
+    }
+    P.set(xyz,3*nv);
+    for(let k=0;k<nt;k++)I[k]=remap[I[k]];
+    const patch=nt;
+    function add(a,b,c) {
+      I[nt++]=a;I[nt++]=cavity?c:b;I[nt++]=cavity?b:c;
+    }
+    for(let k=0;k<tri.length;k+=3)add(nv+tri[k],nv+tri[k+1],nv+tri[k+2]);
+    const outer=[];
+    let u=ends.keys().next().value;
+    while(ends.has(u)) {
+      outer.push(remap[u]); const next=ends.get(u); ends.delete(u); u=next;
+    }
+    if (ends.size || remap[u]!==outer[0]) return null;
+    // Zip the two contours in their common angular coordinate. Peel
+    // outward-facing ears at the grid's occasional backward steps first.
+    const cross=(a,b,c)=>(P[3*b]-P[3*a])*(P[3*c+1]-P[3*a+1])-(P[3*b+1]-P[3*a+1])*(P[3*c]-P[3*a]);
+    const polar=i=>{const [x,y]=warp(P[3*i],P[3*i+1]);return Math.atan2(y,x);};
+    const angle=outer.map(polar);
+    for(let i=0;i<outer.length;i++) {
+      const m=outer.length,j=(i+1)%m;
+      if(Math.sin(angle[j]-angle[i])>0)continue;
+      const k=cross(outer[(i+m-1)%m],outer[i],outer[j])>0 ? i : j;
+      if (m<4 || cross(outer[(k+m-1)%m],outer[k],outer[(k+1)%m])<=0) return null;
+      add(outer[(k+m-1)%m],outer[k],outer[(k+1)%m]);
+      outer.splice(k,1);angle.splice(k,1);i=Math.max(-1,i-2);
+    }
+    const inner=i=>nv+start+i%count;
+    const phase=polar(inner(0));
+    let offset=0;
+    for(let i=0;i<angle.length;i++)if(Math.cos(angle[i]-phase)>Math.cos(angle[offset]-phase))offset=i;
+    const out=i=>outer[(i+offset)%outer.length];
+    let i=0,j=0;
+    while(i<outer.length || j<count) {
+      const a=out(i), b=out(i+1), c=inner(j), d=inner(j+1);
+      const next=Math.sin(polar(b)-polar(d))<0;
+      const canOuter=i<outer.length && cross(a,b,c)>0;
+      const canInner=j<count && cross(a,d,c)>0;
+      if (canOuter && (next || !canInner)) {add(a,b,c);i++;}
+      else if (canInner) {add(a,d,c);j++;}
+      else return null;
+    }
+    // Area-weighted preview normals. STL uses actual facet normals.
+    for(let k=patch;k<nt;k+=3) {
+      const a=3*I[k],b=3*I[k+1],c=3*I[k+2];
+      const ux=P[b]-P[a],uy=P[b+1]-P[a+1],uz=P[b+2]-P[a+2];
+      const vx=P[c]-P[a],vy=P[c+1]-P[a+1],vz=P[c+2]-P[a+2];
+      const x=uy*vz-uz*vy,y=uz*vx-ux*vz,z=ux*vy-uy*vx;
+      if((cavity?-z:z)<=0) return null;
+      for (const q of [a,b,c]) if(q>=3*nv) {N[q]+=x; N[q+1]+=y; N[q+2]+=z;}
+    }
+    for(let q=3*nv;q<N.length;q+=3){
+      const d=Math.hypot(N[q],N[q+1],N[q+2])||1;
+      N[q]/=d; N[q+1]/=d; N[q+2]/=d;
+    }
+    return {pos:P, nor:N, idx:I.slice(0,nt), open:0, pleated:true};
+  }
+
   function build(p, hf, opt = {}) {
     const S = p.scale, h = HH = hf / S, M = model(p), pad = 3 * h, tan = Math.tan(p.draft * Math.PI / 180); let [x0, y0, x1, y1] = M.bb; const Rsp = p.pour ? (p.cut === 'slice' && !M.toast ? Math.min(p.spareD, p.sliceT * S - 6) : p.spareD) / 2 / S : 0, Lsp = p.pour ? p.spareLen / S : 0;
     // cut planes along x
@@ -1895,7 +2102,12 @@ for (let e = 0; e < 4; e++) { T.set(A); let hit = 0; for (let q = ny + 1; q < nx
     }
     const E = { F, nx, ny, nz, h, x0, y0, z0, part, caps, S, sp, Rsp, Lsp, p, radial };
     joinDiagonals(E, flat || caps.length ? null : shut);
-    const m = nets(E); let an = analyse(E, m);
+    let m = nets(E);
+    if (M.fold && !caps.length && !flat) {
+      E.crown = pleatedCrown(p, M, E);
+      m = fitCrown(m, E.crown, false);
+    }
+    let an = analyse(E, m);
     // Only mend tiny net artefacts for a radial split. A real lock needs
     // a different mold plan. Keep the detailed master available.
     for (let n = 0; n < (radial ? 4 : 30) && an.catches && (!radial || an.catchArea <= 2); n++) { mend(E, m, an, n); an = analyse(E, m); }
@@ -1914,7 +2126,7 @@ for (let e = 0; e < 4; e++) { T.set(A); let hit = 0; for (let q = ny + 1; q < nx
     }
     for (let v = 0; v < m.pos.length; v++) m.pos[v] *= S; if (lines) for (let v = 0; v < lines.length; v++) lines[v] *= S;
     an.area *= S * S; an.catchArea *= S * S;
-    const out = { pos: m.pos, idx: m.idx, nor: m.nor, cls: an.cls, col, lines, info: { toast: !!M.toast, shadeCrumb: !!(M.toast || M.cutCrumb), size: [(bx[2] - bx[0]) * S, (bx[3] - bx[1]) * S, zt * S], parts: radial ? 4 : 2 + caps.length, radial: !!radial, sideDirs: radial?.dirs, caps: caps.map(c => ({ d: c.d * S, s: c.s, kind: c.kind })), catches: an.catches, catchArea: an.catchArea, open: m.open, tris: m.idx.length / 3, spare: sp && { x: sp.x * S, y: sp.y * S, d: Rsp * 2 * S, tip: (Rsp - Lsp * tubeSlope) * 2 * S, limited: tubeSlope < tan, ok: sp.m > 0 && Rsp - Lsp * tubeSlope >= 1.5 * h }, mean: mean * S } };
+    const out = { pos: m.pos, idx: m.idx, nor: m.nor, cls: an.cls, col, lines, info: { pleated: !!m.pleated, toast: !!M.toast, shadeCrumb: !!(M.toast || M.cutCrumb), size: [(bx[2] - bx[0]) * S, (bx[3] - bx[1]) * S, zt * S], parts: radial ? 4 : 2 + caps.length, radial: !!radial, sideDirs: radial?.dirs, caps: caps.map(c => ({ d: c.d * S, s: c.s, kind: c.kind })), catches: an.catches, catchArea: an.catchArea, open: m.open, tris: m.idx.length / 3, spare: sp && { x: sp.x * S, y: sp.y * S, d: Rsp * 2 * S, tip: (Rsp - Lsp * tubeSlope) * 2 * S, limited: tubeSlope < tan, ok: sp.m > 0 && Rsp - Lsp * tubeSlope >= 1.5 * h }, mean: mean * S } };
     if (opt.keep) out.E = E; return out;
   }
   // A diagonal pair of inside samples on a grid face would give one edge four
@@ -2239,7 +2451,8 @@ for (let e = 0; e < 4; e++) { T.set(A); let hit = 0; for (let q = ny + 1; q < nx
       for (let i = 0; i < N[0]; i++) for (let j = 0; j < N[1]; j++) { const x = axes ? axes[0][i] : O[0] + i * hm, y = axes ? axes[1][j] : O[1] + j * hm, pz = P(x, y); for (let k = 0; k < N[2]; k++) { const z = axes ? axes[2][k] : O[2] + k * hm; let v = Math.min(x - lo[0], hi[0] - x, y - lo[1], hi[1] - y, z - lo[2], hi[2] - z); if (v > -2 * hm) { if (b < 2) { v = Math.min(v, b ? pz - z : z - pz); for (const c of caps) { v = Math.min(v, (face(c, y, z) - x) * c.s); const r = relAt(c, y, z), e = (c.d - x) * c.s; if (r > .02 && e < r + 2) v = Math.min(v, -hm); } } else { const c = caps[b - 2], r = relAt(c, y, z); v = Math.min(v, Math.max((x - face(c, y, z)) * c.s, r > .02 ? r + 1 - (c.d - x) * c.s : -99)); } v = Math.min(v, -at(x, y, z)); } G[(i * N[1] + j) * N[2] + k] = v; } }
       const block = { F: G, nx: N[0], ny: N[1], nz: N[2], h: hm, x0: O[0], y0: O[1], z0: O[2] };
       joinDiagonals(block, null, true);
-      const m = moldMesh(block, axes);
+      let m = moldMesh(block, axes);
+      if (b === 0 && E.crown) m = fitCrown(m, E.crown, true);
       if (E.offsetZ) for (let i = 2; i < m.pos.length; i += 3) m.pos[i] -= E.offsetZ;
       for (let v = 0; v < m.pos.length; v++) m.pos[v] *= S;
       const c = caps[b - 2];
@@ -2460,7 +2673,7 @@ function sync() {
   row('seed', 'seedAmt').hidden = P.seedKind === 'none'; row('crust', 'rings').hidden = !['boule', 'batard', 'baguette', 'tradition', 'rye'].includes(P.bread);
   row('cut', 'sliceT').hidden = P.cut !== 'slice'; row('cut', 'cutPos').hidden = P.cut === 'whole' || toast; row('cut', 'crumbDepth').hidden = P.cut === 'whole' && P.bread !== 'painchoc'; $('#cut [data-v=split]').hidden = !PN.SPLIT.has(P.bread);
   $('#cutNote').textContent = toast ? 'Square toast lies flat. Each face has its own crumb and lifts straight out of the mold.' : { whole: 'The whole bread.', half: 'Cut across, one half kept. The cut face gets its own mold part.', slice: 'One slice with crust all around. Both faces get their own mold part.', split: 'Opened like a sandwich: the lower half, crumb facing up. Two mold parts are enough.' }[P.cut];
-  $('#exResNote').textContent = P.bread === 'baozi' && +P.exRes > .3 ? 'Use Very fine to keep the narrow pleats at the crown.' : { '0.6': 'About 0.6 mm triangles, small files.', '0.4': 'About 0.4 mm. Keeps the layers and blisters crisp.', '0.3': 'About 0.3 mm, for small breads. Files can pass 200 MB and take a few minutes.' }[P.exRes];
+  $('#exResNote').textContent = P.bread === 'baozi' && +P.exRes > .3 ? 'Use Very fine for the smoothest folds. The mesh follows each pleat on whole baozi.' : { '0.6': 'About 0.6 mm triangles, small files.', '0.4': 'About 0.4 mm. Keeps the layers and blisters crisp.', '0.3': 'About 0.3 mm, for small breads. Files can pass 200 MB and take a few minutes.' }[P.exRes];
   $('#name').value = P.name; $('#seed').value = P.seed; $('#sizeNote').textContent = P.scale === 1 && (toast ? P.width === D.width && P.sliceT === D.sliceT : P.len === D.len) ? 'life size, after firing' : 'after firing';
   for (const s of ['#scoring', '#seedKind', '#crumb', '#clays', '#cut', '#mieCut', '#mieSkin', '#finish', '#canSplit', '#parting', '#pour', '#exRes', '#tool']) $(s).sync(); $$('#picker button').forEach(b => b.setAttribute('aria-pressed', b.dataset.b === P.bread));
   const n = P.marks.length; $('#markCount').textContent = n ? `${n} mark${n > 1 ? 's' : ''} by hand. They belong to this bread: choosing another one starts clean.` : 'No hand work yet.'; $('#markUndo').disabled = $('#markClear').disabled = !n; look();
